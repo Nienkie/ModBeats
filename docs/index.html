@@ -1,0 +1,173 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ModBeats - custom songs for Beat Saber on PS4</title>
+<meta name="description" content="ModBeats adds custom songs to Beat Saber on PS4. Search BeatSaver on the console, install in one press, back up to USB.">
+<meta property="og:title" content="ModBeats - custom songs for Beat Saber on PS4">
+<meta property="og:description" content="Search BeatSaver on your PS4 and install custom songs with one button.">
+<meta property="og:image" content="img/songs.jpg">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Ccircle cx='32' cy='32' r='32' fill='%230070e0'/%3E%3Cpath d='M18 26v12M25 20v24M32 14v36M39 20v24M46 26v12' stroke='white' stroke-width='4' stroke-linecap='round'/%3E%3C/svg%3E">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Poppins:wght@400;500;600;700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+
+<header class="nav" id="top">
+  <div class="wrap nav-in">
+    <a class="brand" href="#top" aria-label="ModBeats home">
+      <span class="logo"><i></i><i></i><i></i><i></i><i></i></span>
+      <span>ModBeats</span>
+    </a>
+    <button class="burger" id="burger" aria-label="Menu" aria-expanded="false"><span></span><span></span></button>
+    <nav id="menu">
+      <a href="#features">Features</a>
+      <a href="#req">Requirements</a>
+      <a href="#how">How it works</a>
+      <a href="#screens">Screenshots</a>
+      <a href="#faq">FAQ</a>
+      <a class="btn small ghost" href="https://github.com/Nienkie/ModBeats" target="_blank" rel="noopener">GitHub</a>
+    </nav>
+  </div>
+</header>
+
+<main>
+<section class="hero">
+  <div class="wrap hero-in">
+    <div class="hero-text">
+      <span class="chip">Public beta &middot; v1.0</span>
+      <h1>Custom songs for Beat Saber. <em>Right on your PS4.</em></h1>
+      <p class="lead">Search BeatSaver with your controller, press one button and the song is in the game. No PC needed. No USB drive needed.</p>
+      <div class="cta">
+        <a class="btn primary" id="dl" href="https://github.com/Nienkie/ModBeats/releases/latest">Download ModBeats</a>
+        <a class="btn ghost" href="#how">How it works</a>
+      </div>
+      <p class="meta" id="dlmeta">Latest release on GitHub</p>
+    </div>
+    <div class="hero-shot">
+      <div class="glow"></div>
+      <img src="img/start.jpg" width="1280" height="720" alt="The ModBeats start screen with three big choices: Browse BeatSaver, From your USB drive, In Beat Saber">
+    </div>
+  </div>
+</section>
+
+<section class="strip">
+  <div class="wrap strip-in">
+    <div><b>1 press</b><span>to install a song</span></div>
+    <div><b id="cDl">&ndash;</b><span>downloads</span></div>
+    <div><b>Free</b><span>and open source (GPL-3.0)</span></div>
+    <div><b id="cOpen">&ndash;</b><span>times opened</span></div>
+  </div>
+</section>
+
+<section class="section" id="features">
+  <div class="wrap">
+    <h2>Everything on the console</h2>
+    <p class="sub">ModBeats is a small app for your PS4 plus a mod that Beat Saber loads. You pick songs, it does the rest.</p>
+    <div class="grid">
+      <article class="card">
+        <div class="ico"><svg viewBox="0 0 24 24"><circle cx="10.5" cy="10.5" r="6.5"/><path d="M15.5 15.5 21 21"/></svg></div>
+        <h3>Search BeatSaver</h3>
+        <p>Search the same way as on the BeatSaver website. Covers load as you browse.</p>
+      </article>
+      <article class="card">
+        <div class="ico"><svg viewBox="0 0 24 24"><path d="M12 3v12m0 0-4-4m4 4 4-4M5 19h14"/></svg></div>
+        <h3>One-press install</h3>
+        <p>Press X on a song. ModBeats downloads it, checks it, converts it and adds it to Beat Saber.</p>
+      </article>
+      <article class="card">
+        <div class="ico"><svg viewBox="0 0 24 24"><rect x="8" y="9" width="8" height="12" rx="2"/><path d="M10 9V4h4v5"/></svg></div>
+        <h3>USB is optional</h3>
+        <p>No drive? No problem. Add songs from a USB stick if you like, or skip it completely.</p>
+      </article>
+      <article class="card">
+        <div class="ico"><svg viewBox="0 0 24 24"><path d="M4 7h16M4 12h16M4 17h10"/></svg></div>
+        <h3>Back up and move</h3>
+        <p>Save the songs that are in Beat Saber to your USB drive, and add them on another PS4 later. Every song shows its cover, artist, BPM, levels and uploader.</p>
+      </article>
+      <article class="card">
+        <div class="ico"><svg viewBox="0 0 24 24"><path d="M5 12l4.5 4.5L19 7"/></svg></div>
+        <h3>Safe by design</h3>
+        <p>Downloads are checked against the BeatSaver hash. Broken songs are rejected before anything is changed.</p>
+      </article>
+      <article class="card">
+        <div class="ico"><svg viewBox="0 0 24 24"><path d="M21 12a9 9 0 1 1-3-6.7M21 4v5h-5"/></svg></div>
+        <h3>Updates itself</h3>
+        <p>At startup ModBeats looks for a newer version on GitHub. No internet? It just skips the check.</p>
+      </article>
+    </div>
+  </div>
+</section>
+
+<section class="section" id="req">
+  <div class="wrap narrow">
+    <h2>Requirements</h2>
+    <p class="sub">What you need before you start.</p>
+    <ul class="req">
+      <li><b>PS4 with GoldHEN</b><span>ModBeats runs as a homebrew app through GoldHEN, with Plugins Loader turned on.</span></li>
+      <li><b>Beat Saber for PS4</b><span>The game must be installed (CUSA12878).</span></li>
+      <li><b>Internet</b><span>Needed to browse and download from BeatSaver.</span></li>
+      <li><b>USB drive (optional)</b><span>Only for backups and for adding songs from a drive. exFAT or FAT32.</span></li>
+    </ul>
+  </div>
+</section>
+
+<section class="section alt" id="how">
+  <div class="wrap">
+    <h2>Set up in four steps</h2>
+    <p class="sub">You only do this once.</p>
+    <ol class="steps">
+      <li><span class="n">1</span><div><h3>Install ModBeats</h3><p>Download the <code>.pkg</code> from the latest release and install it with the GoldHEN Package Installer.</p></div></li>
+      <li><span class="n">2</span><div><h3>Turn on the plugins loader</h3><p>Open the GoldHEN settings and enable Plugins Loader. Open ModBeats once, it installs the mod.</p></div></li>
+      <li><span class="n">3</span><div><h3>Start Beat Saber once</h3><p>Wait in the main menu until you see <strong>ModBeats - Template Copied</strong> at the top left. Then close Beat Saber.</p></div></li>
+      <li><span class="n">4</span><div><h3>Pick your songs</h3><p>Open ModBeats, choose <em>Browse BeatSaver</em> with the D-pad and press X on a song. Start Beat Saber and play.</p></div></li>
+    </ol>
+  </div>
+</section>
+
+<section class="section" id="screens">
+  <div class="wrap">
+    <h2>Made for the couch</h2>
+    <p class="sub">Big tiles, big text, D-pad friendly.</p>
+    <div class="shots">
+      <figure><img loading="lazy" src="img/songs.jpg" width="1280" height="720" alt="Song list with cover art and install button"><figcaption>Browse songs with cover art</figcaption></figure>
+      <figure><img loading="lazy" src="img/keyboard.jpg" width="1280" height="720" alt="On-screen keyboard for searching"><figcaption>Fast on-screen keyboard</figcaption></figure>
+      <figure><img loading="lazy" src="img/beatsaber.jpg" width="1280" height="720" alt="Installed songs with cover art, artist, BPM and levels"><figcaption>Your songs with cover art, BPM, levels and more</figcaption></figure>
+    </div>
+  </div>
+</section>
+
+<section class="section alt" id="faq">
+  <div class="wrap narrow">
+    <h2>Questions</h2>
+    <details><summary>Is it free?</summary><p>Yes. ModBeats is free and open source (GPL-3.0).</p></details>
+    <details><summary>Which songs work?</summary><p>Standard maps from BeatSaver. Songs that need Noodle Extensions, Mapping Extensions or Chroma are marked <em>Unsupported</em>, because the console version of the game cannot run them. You can have up to 64 custom songs.</p></details>
+    <details><summary>Does it replace the official songs?</summary><p>No. Custom songs are added next to the official ones. In the app options you can reinstall the mod, or remove it together with every song it added.</p></details>
+    <details><summary>How do I move my songs to another PS4?</summary><p>Open <em>In Beat Saber</em>, press <strong>X</strong> for one song or <strong>L2</strong> for all of them. They are saved to your USB drive. On the other console open <em>From your USB drive</em> and add them.</p></details>
+    <details><summary>Does ModBeats track me?</summary><p>No. At startup the app asks GitHub for updates and downloads one tiny empty file. GitHub counts that as a download, and that is how the &ldquo;times opened&rdquo; number above works. Nothing about you or your console is sent. To turn it off, put an empty file named <code>no-stats.txt</code> in the <code>modbeats</code> folder on your USB drive.</p></details>
+    <details><summary>Is this official?</summary><p>No. ModBeats is a fan project and is not affiliated with Beat Games, Meta, Sony or BeatSaver. Songs belong to their creators. Only use it with a game you own.</p></details>
+  </div>
+</section>
+
+<section class="final">
+  <div class="wrap">
+    <h2>Ready to play something new?</h2>
+    <a class="btn primary big" id="dl2" href="https://github.com/Nienkie/ModBeats/releases/latest">Get the latest release</a>
+    <p class="meta" id="dlmeta2"></p>
+  </div>
+</section>
+</main>
+
+<footer>
+  <div class="wrap foot">
+    <span>ModBeats &middot; open source under GPL-3.0</span>
+    <span><a href="https://github.com/Nienkie/ModBeats" target="_blank" rel="noopener">GitHub</a> &middot; <a href="https://github.com/Nienkie/ModBeats/releases" target="_blank" rel="noopener">Release notes</a> &middot; <a href="https://beatsaver.com" target="_blank" rel="noopener">BeatSaver</a></span>
+  </div>
+</footer>
+
+<script src="script.js"></script>
+</body>
+</html>
