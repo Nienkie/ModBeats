@@ -1,5 +1,17 @@
 # Changelog
 
+## 1.1 (Beta)
+- Chroma maps: light colours are translated to the colours the PS4 game can show (six per level), and map colours are used
+- Download queue: keep picking songs while others download and install
+- Many more songs work: maps with small mistakes are repaired, and a level that cannot work is skipped instead of the whole song
+- Noodle Extensions and Mapping Extensions maps can be played without their effects when the level allows it (SIMPLIFIED)
+- "Update old songs" (R2 in "In Beat Saber"): installs your older songs again with the new converter, in the same place
+- Labels for installed songs: CHROMA (green: ready, yellow: can be updated) and OLD
+- Fixed "not enough memory" after about 20 songs
+- Faster installing
+- Levels where notes appeared almost on top of you give a bit more time
+- New logo in Beat Saber
+
 ## 1.0 (first public beta)
 - Version 1.0
 - Anonymous open counter: one tiny download of `stats/open.txt` from GitHub at startup; off with `no-stats.txt`

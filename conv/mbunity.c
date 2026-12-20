@@ -178,6 +178,8 @@ uint8_t *unity_save(Unity *u, const char *cab, const uint8_t *res, size_t reslen
     b_be64(&bi, sf.n); b_be64(&bi, reslen); b_be32(&bi, 0); b_put(&bi, rname, rl);
     (void)nl; (void)rl;
     Buf out = {0};
+    out.cap = 256 + bi.n + sf.n + reslen; out.p = malloc(out.cap);   /* exact: growing by doubling needs three times the memory */
+    if(!out.p){ b_free(&bi); b_free(&sf); return NULL; }
     b_put(&out, "UnityFS", 8); b_be32(&out, 8); b_put(&out, "5.x.x", 6); b_put(&out, u->unity_engine, strlen(u->unity_engine) + 1);
     size_t hdr_after = out.n + 20, bstart = (hdr_after + 15) & ~(size_t)15;
     b_be64(&out, bstart + bi.n + sf.n + reslen); b_be32(&out, (uint32_t)bi.n); b_be32(&out, (uint32_t)bi.n); b_be32(&out, 0x40);

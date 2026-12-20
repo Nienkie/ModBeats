@@ -5,52 +5,81 @@
 #ifndef M_PI
 #define M_PI 3.14159265358979323846
 #endif
-extern int stb_vorbis_decode_memory(const unsigned char *mem, int len, int *channels, int *sample_rate, short **output);
+#define STB_VORBIS_HEADER_ONLY
+#define STB_VORBIS_NO_PUSHDATA_API
+#include "third_party/stb_vorbis.c"
 #define STB_IMAGE_IMPLEMENTATION
 #define STBI_ONLY_PNG
 #define STBI_ONLY_JPEG
 #include "third_party/stb_image.h"
 
+/* The samples sit MB_PCM_HEAD bytes into the allocation, so the game's audio container can be made in place (see mb_fsb5_pcm16). */
+typedef struct { int16_t *o; long n, cap; int bad; } Pcm;
+static void pcm_room(Pcm *p, long add){
+    if(p->bad || p->n + add <= p->cap) return;
+    long cap = p->n + add + p->cap / 4;
+    uint8_t *g = realloc(p->o ? (uint8_t *)p->o - MB_PCM_HEAD : NULL, MB_PCM_HEAD + (size_t)cap * 4);
+    if(!g){ p->bad = 1; return; }
+    p->o = (int16_t *)(g + MB_PCM_HEAD); p->cap = cap;
+}
+void mb_pcm_free(int16_t *pcm){ if(pcm) free((uint8_t *)pcm - MB_PCM_HEAD); }
+static long gcd_(long a, long b){ while(b){ long t = a % b; a = b; b = t; } return a; }
+
+/* Decodes block by block, straight into the final 44.1 kHz buffer: a five minute song takes 53 MB instead of about 220. */
 long mb_decode_ogg(const uint8_t *ogg, size_t len, int16_t **out){
-    int ch, rate; short *pcm;
-    int n = stb_vorbis_decode_memory(ogg, (int)len, &ch, &rate, &pcm);
-    if(n <= 0 || ch < 1) return -1;
-    /* to stereo */
-    float *l = malloc(sizeof(float)*n), *r = malloc(sizeof(float)*n);
-    if(!l||!r) return -1;
-    for(int i=0;i<n;i++){
-        if(ch==1){ l[i]=r[i]=pcm[i]; }
-        else { l[i]=pcm[i*ch]; r[i]=pcm[i*ch+1]; }
-    }
-    free(pcm);
-    long m = (rate==44100)? n : (long)((double)n*44100.0/rate + 0.5);
-    int16_t *o = malloc(sizeof(int16_t)*2*(size_t)m);
-    if(!o) return -1;
-    if(rate==44100){
-        for(long i=0;i<n;i++){ o[2*i]=(int16_t)l[i]; o[2*i+1]=(int16_t)r[i]; }
-    } else {
-        /* windowed-sinc resampler (Lanczos a=8) */
-        double ratio=(double)rate/44100.0, cutoff = ratio>1?1.0/ratio:1.0; int a=8;
-        double span = a/cutoff;
-        for(long i=0;i<m;i++){
-            double c=i*ratio; long lo=(long)floor(c-span), hi=(long)ceil(c+span);
-            double sl=0,sr=0,ws=0;
-            for(long j=lo;j<=hi;j++){
-                double x=(j-c)*cutoff, w;
-                if(x==0) w=1; else if(fabs(x)>=a) continue;
-                else w=(sin(M_PI*x)/(M_PI*x))*(sin(M_PI*x/a)/(M_PI*x/a));
-                ws+=w; long jj=j<0?0:(j>=n?n-1:j);
-                sl+=w*l[jj]; sr+=w*r[jj];
+    int e = 0; stb_vorbis *v = stb_vorbis_open_memory(ogg, (int)len, &e, NULL);
+    if(!v) return -1;
+    stb_vorbis_info in = stb_vorbis_get_info(v); int ch = in.channels; long rate = (long)in.sample_rate;
+    Pcm p = {0}; short *tmp = NULL; float *win = NULL, *tab = NULL;
+    if(ch < 1 || ch > 16 || rate < 1000 || rate > 384000){ stb_vorbis_close(v); return -1; }
+    { double total = (double)stb_vorbis_stream_length_in_samples(v) * 44100.0 / rate; if(total > 0 && total < 3600.0 * 44100) pcm_room(&p, (long)total + 8192); }
+    enum { BLOCK = 8192 };
+    tmp = malloc(sizeof *tmp * BLOCK * (size_t)ch); if(!tmp) p.bad = 1;
+    /* windowed sinc (Lanczos, a = 8) with the weights of every possible position worked out beforehand */
+    long g = gcd_(rate, 44100), up = 44100 / g, down = rate / g; int taps = 0, half = 0; long wn = 0, wbase = 0, made = 0, seen = 0, wcap = 0;
+    if(rate != 44100 && !p.bad){
+        double cutoff = down > up ? (double)up / down : 1.0; const int a = 8;
+        half = (int)ceil(a / cutoff); taps = 2 * half + 1; wcap = BLOCK + 4L * taps + 4096;
+        tab = malloc(sizeof *tab * (size_t)up * taps); win = malloc(sizeof *win * 2 * (size_t)wcap);
+        if(!tab || !win) p.bad = 1;
+        for(long ph = 0; ph < up && !p.bad; ph++){
+            double sum = 0; float *row = tab + ph * taps;
+            for(int k = 0; k < taps; k++){
+                double x = (k - half - (double)ph / up) * cutoff, c = fabs(x) >= a ? 0 : x == 0 ? 1 : (sin(M_PI * x) / (M_PI * x)) * (sin(M_PI * x / a) / (M_PI * x / a));
+                row[k] = (float)c; sum += c;
             }
-            if(ws==0) ws=1;
-            double a1=sl/ws, b1=sr/ws;
-            if(a1>32767)a1=32767; if(a1<-32768)a1=-32768;
-            if(b1>32767)b1=32767; if(b1<-32768)b1=-32768;
-            o[2*i]=(int16_t)lrint(a1); o[2*i+1]=(int16_t)lrint(b1);
+            for(int k = 0; k < taps; k++) row[k] = (float)(row[k] / sum);
         }
     }
-    free(l); free(r);
-    *out=o; return m;
+    for(int more = 1; more && !p.bad; ){
+        int n = stb_vorbis_get_frame_short_interleaved(v, ch, tmp, BLOCK * ch);
+        if(n <= 0){ more = 0; n = 0; }
+        if(rate == 44100){
+            pcm_room(&p, n); if(p.bad) break;
+            for(int i = 0; i < n; i++){ p.o[2 * p.n] = tmp[i * ch]; p.o[2 * p.n + 1] = tmp[i * ch + (ch > 1)]; p.n++; }
+            continue;
+        }
+        if(!seen && n){ for(; wn < half; wn++){ win[2 * wn] = tmp[0]; win[2 * wn + 1] = tmp[ch > 1]; } wbase = -half; }   /* before the start: the first sample */
+        for(int i = 0; i < n; i++){ win[2 * wn] = tmp[i * ch]; win[2 * wn + 1] = tmp[i * ch + (ch > 1)]; wn++; }
+        seen += n;
+        if(!more){ if(!seen) break; float l = win[2 * wn - 2], r = win[2 * wn - 1]; for(int k = 0; k <= half; k++){ win[2 * wn] = l; win[2 * wn + 1] = r; wn++; } }
+        long stop = (long)((double)seen * 44100.0 / rate + 0.5);
+        pcm_room(&p, (long)((double)wn * up / down) + 4); if(p.bad) break;
+        for(;; made++){
+            long long at = (long long)made * down; long c = (long)(at / up), lo = c - half - wbase;
+            if(lo + taps > wn || (!more && made >= stop)) break;
+            const float *row = tab + (at % up) * taps, *s = win + 2 * lo; float l = 0, r = 0;
+            for(int k = 0; k < taps; k++){ l += row[k] * s[2 * k]; r += row[k] * s[2 * k + 1]; }
+            l = l > 32767 ? 32767 : l < -32768 ? -32768 : l; r = r > 32767 ? 32767 : r < -32768 ? -32768 : r;
+            p.o[2 * p.n] = (int16_t)lrintf(l); p.o[2 * p.n + 1] = (int16_t)lrintf(r); p.n++;
+        }
+        long keep = (long)((long long)made * down / up) - half - wbase;   /* first sample still needed */
+        if(keep > wn) keep = wn;
+        if(keep > 0){ memmove(win, win + 2 * keep, sizeof *win * 2 * (size_t)(wn - keep)); wn -= keep; wbase += keep; }
+    }
+    stb_vorbis_close(v); free(tmp); free(win); free(tab);
+    if(p.bad || p.n <= 0){ mb_pcm_free(p.o); return p.bad ? -2 : -1; }
+    *out = p.o; return p.n;
 }
 
 static void le32(uint8_t*p,uint32_t v){p[0]=v;p[1]=v>>8;p[2]=v>>16;p[3]=v>>24;}
@@ -76,8 +105,8 @@ static size_t chunk(uint8_t*o,const char*t,const uint8_t*d,size_t n){
     be32(o+8+n,crc32u(0,o+4,n+4)); return n+12;
 }
 uint8_t *mb_cover_png(const uint8_t *img,size_t len,int S,size_t *outlen){
-    int w,h,c; uint8_t *px=stbi_load_from_memory(img,(int)len,&w,&h,&c,3);
-    if(!px) return NULL;
+    int w,h,c; uint8_t *px=img&&len?stbi_load_from_memory(img,(int)len,&w,&h,&c,3):NULL;
+    if(!px){ w = h = S; c = 3; px = malloc((size_t)S * S * 3); if(!px) return NULL; memset(px, 0x28, (size_t)S * S * 3); }   /* no usable picture: plain grey */
     /* fit: scale so shorter side = S, center crop; box/bilinear area filter */
     double sc=(double)S/(w<h?w:h); double cw=S/sc, ch=S/sc;
     double ox=(w-cw)/2, oy=(h-ch)/2;

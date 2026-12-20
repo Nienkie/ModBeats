@@ -24,6 +24,7 @@
 #include <strings.h>
 #include "web.h"
 #include "update.h"
+#include "queue.h"
 #endif
 
 static int video, current, pad = -1, user_id = -1;
@@ -55,7 +56,8 @@ static int video_init(void) {
 #ifdef MB_ALPHA
 static Song web_songs[WEB_PAGE];
 static WebSong web_res[WEB_PAGE];
-static char web_query[64], web_status[200], web_detail[700];
+static struct WebBadge web_badges[WEB_PAGE], game_badges[64];
+static char web_query[64], web_status[200], web_detail[1000], queue_line[200];
 static int web_sort = WEB_SORT_RATING, web_page, web_pages = 1, web_n, web_loaded;
 static const char *const sort_names[WEB_SORTS] = {"Best match", "Top rated", "Newest"};
 /* Covers of the current result page, fetched by a background thread so the list never waits for them. */
@@ -134,7 +136,7 @@ static void thumbs_update(void) {
         }
 }
 
-typedef struct { char hash[41], key[16], uploader[48], mapper[48], tags[96]; int score, up, down; } Meta;
+typedef struct { char hash[41], key[16], uploader[48], mapper[48], tags[96]; int score, up, down, chroma; } Meta;   /* chroma: -1 = not known (saved before Beta 1.4) */
 #define META_MAX 256
 static Meta meta[META_MAX]; static int meta_n;
 static OrbisPthreadMutex meta_mtx; static int meta_ready;
@@ -155,6 +157,7 @@ static void meta_load(void) {
         snprintf(m->hash, sizeof m->hash, "%s", fld[0]); snprintf(m->key, sizeof m->key, "%s", fld[1]);
         snprintf(m->uploader, sizeof m->uploader, "%s", fld[2]); snprintf(m->mapper, sizeof m->mapper, "%s", fld[3]);
         m->score = atoi(fld[4]); m->up = atoi(fld[5]); m->down = atoi(fld[6]); snprintf(m->tags, sizeof m->tags, "%s", fld[7]);
+        m->chroma = nf > 8 ? atoi(fld[8]) : -1;
         meta_n++;
     }
     meta_lock(0);
@@ -170,12 +173,12 @@ static void meta_add(const WebSong *w) {   /* from any thread */
         Meta *m = &meta[at]; memset(m, 0, sizeof *m);
         snprintf(m->hash, sizeof m->hash, "%s", w->hash); snprintf(m->key, sizeof m->key, "%s", w->id);
         snprintf(m->uploader, sizeof m->uploader, "%s", w->mapper); snprintf(m->mapper, sizeof m->mapper, "%s", w->level_author);
-        snprintf(m->tags, sizeof m->tags, "%s", w->tags); m->score = w->score; m->up = w->up; m->down = w->down;
+        snprintf(m->tags, sizeof m->tags, "%s", w->tags); m->score = w->score; m->up = w->up; m->down = w->down; m->chroma = strstr(w->blocked, "Chroma") != NULL;
         snprintf(tmp, sizeof tmp, "%s.new", path);
         FILE *f = fopen(tmp, "w");
         if (f) {
             for (int i = 0; i < meta_n; i++)
-                fprintf(f, "%s\t%s\t%s\t%s\t%d\t%d\t%d\t%s\n", meta[i].hash, meta[i].key, meta[i].uploader, meta[i].mapper, meta[i].score, meta[i].up, meta[i].down, meta[i].tags);
+                fprintf(f, "%s\t%s\t%s\t%s\t%d\t%d\t%d\t%s\t%d\n", meta[i].hash, meta[i].key, meta[i].uploader, meta[i].mapper, meta[i].score, meta[i].up, meta[i].down, meta[i].tags, meta[i].chroma);
             if (fclose(f) == 0) rename(tmp, path); else remove(tmp);
         }
     }
@@ -198,7 +201,7 @@ static void *meta_worker(void *arg) {
         if (!meta_req[0]) { sceKernelUsleep(100000); continue; }
         char h[41]; snprintf(h, sizeof h, "%s", meta_req);
         WebSong w; char err[160] = "";
-        if (!mb_web_by_hash(h, &w, err, sizeof err)) meta_add(&w);
+        if (!mb_web_by_hash(h, &w, err, sizeof err)) { snprintf(w.hash, sizeof w.hash, "%s", h); meta_add(&w); }   /* the map may have a newer version by now */
         else if (strstr(err, "Cannot reach")) meta_offline = 1;
         meta_req[0] = 0; meta_busy = 0; meta_done++;
     }
@@ -206,9 +209,10 @@ static void *meta_worker(void *arg) {
 }
 static void meta_fetch_if_missing(const char *hash) {
     Meta m;
-    if (!hash[0] || meta_offline || meta_busy || meta_get(hash, &m)) return;
+    if (!hash[0] || meta_offline || meta_busy || (meta_get(hash, &m) && m.chroma >= 0)) return;
     for (int i = 0; i < meta_tried_n; i++) if (!strcmp(meta_tried[i], hash)) return;
-    if (meta_tried_n < 64) snprintf(meta_tried[meta_tried_n++], 41, "%s", hash);
+    if (meta_tried_n >= 64) return;
+    snprintf(meta_tried[meta_tried_n++], 41, "%s", hash);
     if (!meta_started) {
         meta_lock(1); meta_lock(0);
         OrbisPthreadAttr attr; scePthreadAttrInit(&attr); scePthreadAttrSetstacksize(&attr, 1u << 20);
@@ -276,6 +280,12 @@ static uint32_t pressed(void) {
     if (pad < 0 || scePadReadState(pad, &d) != 0) return 0;
     uint32_t now = d.buttons, fresh = now & ~before;
     before = now;
+#ifdef MB_ALPHA
+    /* holding Up or Down keeps scrolling */
+    static uint64_t next; const uint32_t held = now & (ORBIS_PAD_BUTTON_UP | ORBIS_PAD_BUTTON_DOWN); uint64_t t = sceKernelGetProcessTime();
+    if (!held || (fresh & held)) next = t + 400000;
+    else if (t >= next) { next = t + 70000; fresh |= held; }
+#endif
     return fresh;
 }
 
@@ -298,7 +308,7 @@ static int find_usb(char *out, size_t n) {
 
 
 /* ---- background work: the console operations run on a thread so the screen keeps moving ---- */
-enum { OP_SETUP, OP_IMPORT, OP_IMPORT_ALL, OP_REMOVE, OP_UNINSTALL, OP_REINSTALL, OP_EXPORT, OP_WEB_SEARCH, OP_WEB_INSTALL, OP_WEB_KEYS, OP_UPDATE, OP_BACKUP, OP_BACKUP_ALL };
+enum { OP_SETUP, OP_IMPORT, OP_IMPORT_ALL, OP_REMOVE, OP_UNINSTALL, OP_REINSTALL, OP_EXPORT, OP_WEB_SEARCH, OP_UPDATE, OP_BACKUP, OP_BACKUP_ALL };
 static struct {
     int op, arg;
     int state, has_usb, usb_ready;     /* results of a setup */
@@ -327,50 +337,6 @@ static void do_setup(void) {
     }
 }
 #ifdef MB_ALPHA
-static void dl_progress(void *user, long got, long total) {
-    (void)user;
-    int p = total > 0 ? (int)(got * 40 / total) : (got >> 20) < 39 ? (int)(got >> 20) : 39;
-    job.pct = job.base + p * job.span / 100;
-}
-/* "<id> - <name>.zip", plain characters only */
-static void web_file_name(const WebSong *w, char *out, size_t n) {
-    char nm[64]; size_t k = 0;
-    for (const char *p = w->name; *p && k < 60; p++) {
-        unsigned char c = (unsigned char)*p;
-        if (isalnum(c) || c == '-' || c == '_' || c == '.' || c == '(' || c == ')' || c == '&' || c == '\'') nm[k++] = (char)c;
-        else if (c == ' ' && k && nm[k - 1] != ' ') nm[k++] = ' ';
-    }
-    while (k && (nm[k - 1] == ' ' || nm[k - 1] == '.')) k--;
-    nm[k] = 0;
-    snprintf(out, n, "%s - %s.zip", w->id, k ? nm : "song");
-}
-/* Downloads one song to the USB drive and adds it. 0 = added (msg may carry a note), else msg tells why not. */
-static int web_do_install(const WebSong *w, char *msg, size_t ms) {
-    char file[260], dst[400], err[200] = "";
-    int b0 = job.base, s0 = job.span;
-    web_file_name(w, file, sizeof file);
-    /* No USB drive needed: without one the song files are kept in the mod's own folder on the console. */
-    static char local_root[200]; Cfg lc = cfg;
-    if (!usb[0]) {
-        snprintf(local_root, sizeof local_root, "%s/GoldHEN/AFR/CUSA12878/modbeats-online", cfg.data);
-        char sub[260]; snprintf(sub, sizeof sub, "%s/songs", local_root);
-        mkdir(local_root, 0777); mkdir(sub, 0777);
-        lc.usb = local_root;
-    }
-    snprintf(dst, sizeof dst, "%s/songs/%s", lc.usb, file);
-    if (mb_web_download(w, dst, dl_progress, NULL, err, sizeof err)) { snprintf(msg, ms, "%s", err); return -1; }
-    job.pct = b0 + 40 * s0 / 100; job.base = b0 + 40 * s0 / 100; job.span = 60 * s0 / 100;
-    int rc = mb_import_checked(&lc, file, w->hash, msg, ms);
-    if (!rc) meta_add(w);
-    if (rc || !usb[0]) remove(dst);   /* a rejected song must not linger; without a USB drive the copy on the console is not kept either */
-    job.base = b0; job.span = s0;
-    return rc;
-}
-static void web_work_install(int i) {
-    job.base = 0; job.span = 100;
-    job.rc = web_do_install(&web_res[i], job.msg, sizeof job.msg);
-    reload_lists();
-}
 /* ---- update from GitHub: checked at startup, skipped without internet ---- */
 static void up_progress(void *user, long got, long total) { (void)user; job.pct = total > 0 ? (int)(got * 100 / total) : -1; }
 /* The repository ("owner/name") comes from update-repo.txt on the USB drive (in the modbeats folder), or in the mod's data folder, or else from the build. */
@@ -417,42 +383,20 @@ static void update_work(void) {
 }
 /* "Add by key": the PC app's paste-a-link, with several keys at once. */
 static char key_list[12][16]; static int key_count;
-static int usb_has_key(const char *key) {
-    size_t l = strlen(key);
-    for (int k = 0; k < view.usb_count; k++)
-        if (!strncasecmp(usb_songs[k].file, key, l) && usb_songs[k].file[l] == ' ') return 1;
-    return 0;
-}
-static void web_work_keys(void) {
-    job.added = job.failed = 0; job.msg[0] = job.note[0] = 0;
-    int skipped = 0;
-    for (int k = 0; k < key_count; k++) {
-        job.base = k * 100 / key_count; job.span = (k + 1) * 100 / key_count - job.base; job.pct = job.base;
-        char err[200] = "", why[200] = ""; WebSong w;
-        if (usb_has_key(key_list[k])) { skipped++; continue; }
-        if (mb_web_by_key(key_list[k], &w, err, sizeof err)) { snprintf(why, sizeof why, "%s", err); }
-        else if (w.blocked[0]) snprintf(why, sizeof why, "needs %s, which this app cannot use.", w.blocked);
-        else {
-            int rc = web_do_install(&w, err, sizeof err);
-            if (!rc) { job.added++; reload_lists(); continue; }
-            snprintf(why, sizeof why, "%s", err);
-        }
-        if (!job.failed++) snprintf(job.note, sizeof job.note, "%s: %.150s", key_list[k], why);
-    }
-    job.rc = job.added || skipped ? 0 : -1;
-    snprintf(job.msg, sizeof job.msg, "%d", skipped);
-    reload_lists();
-}
 #endif
 static void *worker(void *arg) {
     (void)arg;
+#ifdef MB_ALPHA
+    const int alone = job.op != OP_WEB_SEARCH && job.op != OP_UPDATE, all = 1;   /* everything else waits until the queue is between two songs */
+    if (alone) q_core_lock();
+#else
+    const int all = 0;
+#endif
     switch (job.op) {
 #ifdef MB_ALPHA
     case OP_WEB_SEARCH:
         job.rc = mb_web_search(web_query, web_sort, web_page, web_res, WEB_PAGE, &web_pages, job.msg, sizeof job.msg);
         break;
-    case OP_WEB_INSTALL: web_work_install(job.arg); break;
-    case OP_WEB_KEYS: web_work_keys(); break;
     case OP_UPDATE: update_work(); break;
 #endif
     case OP_SETUP: do_setup(); break;
@@ -464,10 +408,11 @@ static void *worker(void *arg) {
         int todo = 0;
         for (int i = 0; i < view.usb_count; i++) todo += usb_songs[i].state == SONG_NEW;
         job.added = job.failed = job.rc = 0;
-        for (int i = 0, k = 0; i < view.usb_count && !job.failed; i++) {
+        for (int i = 0, k = 0; i < view.usb_count && (all || !job.failed); i++) {
             if (usb_songs[i].state != SONG_NEW) continue;
             job.base = k * 100 / todo; job.span = (k + 1) * 100 / todo - job.base; k++;
-            if (mb_import(&cfg, usb_songs[i].file, job.msg, sizeof job.msg)) job.failed = 1; else job.added++;
+            char why[sizeof job.msg];
+            if (mb_import(&cfg, usb_songs[i].file, why, sizeof why)) { if (!job.failed++) snprintf(job.msg, sizeof job.msg, "%s", why); } else job.added++;
         }
         job.rc = job.failed;
         reload_lists();
@@ -504,6 +449,9 @@ static void *worker(void *arg) {
         if (!job.rc) { job.pct = -1; job.base = 0; job.span = 100; do_setup(); }
         break;
     }
+#ifdef MB_ALPHA
+    if (alone) q_core_unlock();
+#endif
     job.done = 1;
     return NULL;
 }
@@ -763,7 +711,8 @@ static void web_rebuild(void) {
         const WebSong *w = &web_res[i]; Song *o = &web_songs[i];
         snprintf(o->file, sizeof o->file, "%s", w->id);
         snprintf(o->title, sizeof o->title, "%.140s", w->name);
-        o->state = w->blocked[0] ? SONG_BAD : SONG_NEW;
+        o->state = SONG_NEW;
+        for (int k = 0; k < view.game_count; k++) if (w->hash[0] && !strcasecmp(game_songs[k].hash, w->hash)) o->state = SONG_INSTALLED;
         size_t il = strlen(w->id);
         for (int k = 0; k < view.usb_count; k++)
             if (!strncasecmp(usb_songs[k].file, w->id, il) && usb_songs[k].file[il] == ' ' && usb_songs[k].state == SONG_INSTALLED) o->state = SONG_INSTALLED;
@@ -771,6 +720,79 @@ static void web_rebuild(void) {
     snprintf(web_status, sizeof web_status, "%s%s%s  -  page %d of %d  -  Left / Right: other page",
              web_query[0] ? "Search: \"" : "Browsing: ", web_query[0] ? web_query : sort_names[web_sort], web_query[0] ? "\"" : "", web_page + 1, web_pages);
     view.gen++;
+}
+static int can_renew(const Song *s) { return s->old && s->hash[0]; }
+/* Badges and the queue line; cheap enough to call every few frames. */
+static void queue_labels(void) {
+    view.old_songs = 0;
+    for (int i = 0; i < view.game_count; i++) {
+        struct WebBadge b = {"", 0}; int pct = 0, st = q_renew_state(&game_songs[i], &pct);
+        if (st == Q_WAITING || st == Q_READY) { b.kind = 1; snprintf(b.text, sizeof b.text, "QUEUED"); }
+        else if (st == Q_DOWNLOADING || st == Q_ADDING) { b.kind = 1; snprintf(b.text, sizeof b.text, "%s %d%%", st == Q_ADDING ? "ADD" : "GET", pct); }
+        else if (game_songs[i].chroma) { b.kind = 2; snprintf(b.text, sizeof b.text, "CHROMA"); }   /* green: its Chroma lights play */
+        else if (can_renew(&game_songs[i])) {
+            Meta m; int known = meta_get(game_songs[i].hash, &m) && m.chroma >= 0;
+            if (!known) meta_fetch_if_missing(game_songs[i].hash);   /* one at a time, in the background */
+            if (known && m.chroma) { b.kind = 5; snprintf(b.text, sizeof b.text, "CHROMA"); }           /* yellow: has Chroma, not converted with it yet */
+            else { b.kind = 1; snprintf(b.text, sizeof b.text, "OLD"); }
+        }
+        view.old_songs += can_renew(&game_songs[i]);
+        if (strcmp(b.text, game_badges[i].text) || b.kind != game_badges[i].kind) { game_badges[i] = b; view.gen++; }
+    }
+    view.game_badges = game_badges;
+    for (int i = 0; i < web_n; i++) {
+        struct WebBadge b = {"", 0}; int pct = 0, st = q_state(web_res[i].id, &pct);
+        if (st == Q_WAITING || st == Q_READY) { b.kind = 1; snprintf(b.text, sizeof b.text, "QUEUED"); }
+        else if (st == Q_DOWNLOADING || st == Q_ADDING) { b.kind = 1; snprintf(b.text, sizeof b.text, "%s %d%%", st == Q_ADDING ? "ADD" : "GET", pct); }
+        else if (st == Q_FAILED) { b.kind = 4; snprintf(b.text, sizeof b.text, "FAILED"); }
+        else if (web_res[i].blocked[0]) { b.kind = 3; snprintf(b.text, sizeof b.text, "SIMPLIFIED"); }
+        if (strcmp(b.text, web_badges[i].text) || b.kind != web_badges[i].kind) { web_badges[i] = b; view.gen++; }
+    }
+    q_summary(queue_line, sizeof queue_line);
+    view.badges = web_badges; view.queue = queue_line;
+}
+/* Takes in what the queue finished since the last frame. */
+static void queue_poll(void) {
+    static int tick, added, failed, renewed, kept; static char why[300]; QItem it; int got = 0;
+    while (q_take_finished(&it)) {
+        got = 1;
+        if (it.renew) {   /* no pop-up per song: one summary at the end */
+            if (it.state == Q_DONE) { renewed++; toast(2, "Updated: %.50s", it.name); }
+            else if (!kept++) snprintf(why, sizeof why, "%.60s: %.200s", it.name, it.msg);
+        }
+        else if (it.state == Q_DONE) { added++; toast(2, "Added: %.50s", it.name); }
+        else { failed++; static char t[330]; snprintf(t, sizeof t, "%.90s\n%s", it.name, it.msg); note(POP_ERROR, "Song not added", t); }
+    }
+    if (got) {
+        char keep[sizeof game_songs[0].file] = "";
+        if (view.tab == TAB_GAME && view.selected < view.game_count) snprintf(keep, sizeof keep, "%s", game_songs[view.selected].file);
+        view.game_count = mb_installed(&cfg, game_songs, 64);
+        for (int i = 0; keep[0] && i < view.game_count; i++) if (!strcmp(game_songs[i].file, keep)) view.selected = i;
+        web_rebuild();
+        if (!q_renewing() && (renewed || kept)) {
+            static char t[420];
+            if (kept) { snprintf(t, sizeof t, "Updated %d, kept %d as %s.\nFirst problem: %s", renewed, kept, kept == 1 ? "it was" : "they were", why); queue_labels(); renewed = kept = 0; note(POP_WARN, "Some songs were not updated", t); }
+            else { snprintf(t, sizeof t, "Updated %d song%s", renewed, renewed == 1 ? "" : "s"); notify_text("Songs updated", t); renewed = 0; }
+        }
+        if (!q_pending()) {
+            char t[100]; snprintf(t, sizeof t, "Added %d song%s%s", added, added == 1 ? "" : "s", failed ? ", some were not added" : "");
+            if (added) notify_text("Queue finished", t);
+            added = failed = 0;
+        }
+    }
+    if (got || tick++ % 20 == 0) queue_labels();
+}
+/* Closing the app ends the queue. 1 = go ahead. */
+static int leave_ok(void) {
+    int left = q_pending(); char t[200];
+    if (!left) return 1;
+    snprintf(t, sizeof t, "%d song%s still in the queue. If you close ModBeats now, %s will not be finished.", left, left == 1 ? " is" : "s are", left == 1 ? "it" : "they");
+    if (!dialog(POP_WARN, "Close ModBeats?", t, "Close", "Keep going")) return 0;
+    q_cancel_all();
+    view.busy_title = "Closing ModBeats"; view.busy_text = "Finishing the song that is being added"; view.percent = -1; view.busy = 1;
+    while (q_pending()) show();
+    view.busy = 0;
+    return 1;
 }
 static void detail_votes(char *buf, size_t cap, int score, int up, int down) {
     if (score < 0) { buf[0] = 0; return; }
@@ -815,7 +837,9 @@ static void web_detail_update(void) {
     if (w->seconds) n += snprintf(web_detail + n, sizeof web_detail - (size_t)n, "Length: %d:%02d   BPM: %d\n", w->seconds / 60, w->seconds % 60, w->bpm);
     if (w->diffs[0]) n += snprintf(web_detail + n, sizeof web_detail - (size_t)n, "Levels: %s\n", w->diffs);
     if (w->tags[0]) n += snprintf(web_detail + n, sizeof web_detail - (size_t)n, "Tags: %s\n", w->tags);
-    if (w->blocked[0]) snprintf(web_detail + n, sizeof web_detail - (size_t)n, "Needs %s, which this app cannot use.", w->blocked);
+    char why[200]; q_reason(w->id, why, sizeof why);
+    if (why[0]) snprintf(web_detail + n, sizeof web_detail - (size_t)n, "Not added: %s", why);
+    else if (w->blocked[0]) snprintf(web_detail + n, sizeof web_detail - (size_t)n, "Made for %s: plays without those effects.", w->blocked);
     else snprintf(web_detail + n, sizeof web_detail - (size_t)n, "BeatSaver key: %s", w->id);
     view.detail = web_detail;
 }
@@ -872,24 +896,47 @@ static int ime_text(const char *title, const char *hint_text, char *out, size_t 
 }
 static void web_search_run(void) {
     run_job(OP_WEB_SEARCH, 0, "Searching BeatSaver", web_query[0] ? web_query : "Looking up songs");
-    if (job.rc < 0) { note(POP_ERROR, "Could not reach BeatSaver", job.msg); return; }
+    static char ok_query[64]; static int ok_sort = WEB_SORT_RATING, ok_page;
+    if (job.rc < 0) {   /* the old results stay on screen, so their page and search do too */
+        if (web_loaded) { snprintf(web_query, sizeof web_query, "%s", ok_query); web_sort = ok_sort; web_page = ok_page; }
+        note(POP_ERROR, "Could not reach BeatSaver", job.msg); return;
+    }
     web_n = job.rc; web_loaded = 1; view.selected = 0;
     if (web_page >= web_pages) web_page = web_pages ? web_pages - 1 : 0;
-    web_rebuild();
+    snprintf(ok_query, sizeof ok_query, "%s", web_query); ok_sort = web_sort; ok_page = web_page;
+    web_rebuild(); queue_labels();
     if (cover_started >= 0) covers_restart(web_n, 0);
     if (!web_n) toast(3, "Nothing found");
 }
+static int room_left(void) { int n = MAX_INSTALLED - view.game_count - (q_pending() - q_renewing()); return n > 0 ? n : 0; }
+/* X on a result: into the queue, or out of it again. */
 static void web_install(int i) {
-    const WebSong *w = &web_res[i];
-    if (w->blocked[0]) {
-        char t[260]; snprintf(t, sizeof t, "This song needs %s. Beat Saber on the PS4 cannot run those, so it cannot be installed.", w->blocked);
-        note(POP_WARN, "Song not supported", t); return;
-    }
+    const WebSong *w = &web_res[i]; int st = q_state(w->id, NULL);
     if (web_songs[i].state == SONG_INSTALLED) { toast(1, "This song is already added"); return; }
-    run_job(OP_WEB_INSTALL, i, "Installing from BeatSaver", w->name);
-    web_rebuild();
-    if (job.rc) note(POP_ERROR, "Could not add this song", job.msg);
-    else added_notice(w->name);
+    if (st >= Q_WAITING && st <= Q_ADDING) { if (q_cancel(w->id)) toast(1, "Removed from the queue"); else toast(1, "This song is being added right now"); }
+    else if (!room_left()) note(POP_WARN, "The list is full", "Beat Saber can hold 64 custom songs. Remove a song first.");
+    else if (q_add(w) < 0) toast(4, "The queue is not available");
+    else toast(2, "In the queue: %.50s", w->name);
+    queue_labels();
+}
+/* R2 in the list of installed songs: make old songs again with the converter of this version. */
+static void renew_ask(void) {
+    int busy = q_renewing(), old = 0; static char t[420];
+    if (busy) {
+        snprintf(t, sizeof t, "%d song%s still waiting. Songs that were not updated yet stay as they are.", busy, busy == 1 ? " is" : "s are");
+        if (dialog(POP_WARN, "Stop updating?", t, "Stop", "Keep going")) { q_cancel_renew(); toast(1, "Updating stopped"); }
+        queue_labels(); return;
+    }
+    for (int i = 0; i < view.game_count; i++) old += can_renew(&game_songs[i]);
+    if (!old) { toast(1, "All songs are up to date"); return; }
+    const Song one = game_songs[view.selected]; int only = can_renew(&one);
+    snprintf(t, sizeof t, "%d song%s made by an older ModBeats. They are downloaded from BeatSaver again and replaced one by one, with colours and Chroma lights if the map has them.\n\nA song is only replaced when its new version is ready.", old, old == 1 ? " was" : "s were");
+    int r = dialog3(POP_INFO, "Update old songs?", t, old == 1 ? "Update" : "Update all", "Cancel", only && old > 1 ? "Only the selected song" : NULL), queued = 0;
+    if (!r) return;
+    if (r == 2) queued = q_renew(&one) == 1;
+    else for (int i = 0; i < view.game_count; i++) if (can_renew(&game_songs[i])) queued += q_renew(&game_songs[i]) == 1;
+    if (queued) toast(2, "Updating %d song%s", queued, queued == 1 ? "" : "s"); else toast(4, "The queue is not available");
+    queue_labels();
 }
 static void web_keys_ask(void) {
     char q[100] = "";
@@ -899,15 +946,12 @@ static void web_keys_ask(void) {
     int unknown = 0;
     key_count = mb_web_parse_keys(q, key_list, 12, &unknown);
     if (!key_count) { note(POP_WARN, "No valid keys", "Type BeatSaver keys such as 2a4f1, or links like beatsaver.com/maps/2a4f1."); return; }
-    char title[60]; snprintf(title, sizeof title, "Adding %d song%s", key_count, key_count == 1 ? "" : "s");
-    run_job(OP_WEB_KEYS, 0, "Installing from BeatSaver", title);
-    web_rebuild();
-    int skipped = atoi(job.msg);
-    static char body[500]; int n = 0;
-    n += snprintf(body + n, sizeof body - (size_t)n, "Added %d, already there %d, failed %d.", job.added, skipped, job.failed);
-    if (unknown) n += snprintf(body + n, sizeof body - (size_t)n, "\n%d word%s not recognised.", unknown, unknown == 1 ? " was" : "s were");
-    if (job.note[0]) snprintf(body + n, sizeof body - (size_t)n, "\nFirst problem: %s", job.note);
-    note(job.failed ? (job.added ? POP_WARN : POP_ERROR) : POP_OK, job.failed ? "Some songs were not added" : "Songs added", body);
+    int queued = 0, full = 0;
+    for (int k = 0; k < key_count; k++) { if (!room_left()) { full = 1; break; } queued += q_add_key(key_list[k]) == 1; }
+    queue_labels();
+    if (full) note(POP_WARN, "The list is full", "Beat Saber can hold 64 custom songs. Remove a song first.");
+    else if (unknown) toast(3, "%d in the queue, %d not recognised", queued, unknown);
+    else toast(queued ? 2 : 1, queued ? "%d song%s in the queue" : "Already in the queue", queued, queued == 1 ? "" : "s");
 }
 static void web_input(uint32_t b) {
     if (b & ORBIS_PAD_BUTTON_L2) { web_keys_ask(); return; }
@@ -979,6 +1023,9 @@ static int options(void) {
         if (!dialog(POP_WARN, "Uninstall everything?",
                     "This removes the mod and ALL songs ModBeats added to Beat Saber. Your USB drive is not touched. "
                     "To use ModBeats again, open it and do the first-time setup once more.", "Uninstall", "Cancel")) return 0;
+#ifdef MB_ALPHA
+        q_cancel_all();
+#endif
         run_job(OP_UNINSTALL, 0, "Uninstalling", "Removing the mod and its songs");
         if (job.rc) { note(POP_ERROR, "Uninstall failed", job.msg); return 0; }
         dialog(POP_OK, "Everything removed",
@@ -1011,6 +1058,8 @@ int main(void) {
     }
 #ifdef MB_ALPHA
     view.loading = 1; view.hub = 1;
+    mb_clean_leftovers(&cfg);
+    q_start(&cfg, meta_add);
 #endif
     if (refresh("Getting ready", "Checking the mod and your USB drive")) { quit_app(1, &backup); return 0; }
 #ifdef MB_ALPHA
@@ -1020,8 +1069,9 @@ int main(void) {
     for (;;) {
         uint32_t b = pressed();
 #ifdef MB_ALPHA
+        queue_poll();
         if (view.hub) {   /* start screen: D-pad picks, X opens */
-            if (b & BTN_NO) break;
+            if (b & BTN_NO) { if (leave_ok()) break; continue; }
             if (b & ORBIS_PAD_BUTTON_LEFT) view.hub_sel = (view.hub_sel + 2) % 3;
             if (b & ORBIS_PAD_BUTTON_RIGHT) view.hub_sel = (view.hub_sel + 1) % 3;
             if (b & BTN_YES) {
@@ -1091,14 +1141,22 @@ int main(void) {
                     if (!todo) toast(1, "Everything on the USB drive is already added");
                     else {
                         run_job(OP_IMPORT_ALL, 0, "Adding songs to Beat Saber", "Copying all new songs");
+#ifdef MB_ALPHA
+                        if (job.rc) {
+                            static char t[400]; snprintf(t, sizeof t, "Added %d, failed %d.\nFirst problem: %.200s", job.added, job.failed, job.msg);
+                            note(job.added ? POP_WARN : POP_ERROR, "Some songs were not added", t);
+                        }
+#else
                         if (job.rc) note(POP_ERROR, "Import failed", job.msg);
+#endif
                         else { toast(2, "Added %d song%s to Beat Saber", job.added, job.added == 1 ? "" : "s"); char t[60]; snprintf(t, sizeof t, "Added %d song%s to Beat Saber", job.added, job.added == 1 ? "" : "s"); notify_text(t, ""); }
                     }
                 }
             } else if (ready && view.tab == TAB_USB && !view.usb_count && (b & (BTN_YES | ORBIS_PAD_BUTTON_SQUARE))) {
                 toast(1, view.usb ? "No songs on the USB drive yet" : "No USB drive found");
 #ifdef MB_ALPHA
-            } else if (ready && view.tab == TAB_GAME && view.game_count && (b & (BTN_YES | ORBIS_PAD_BUTTON_L2))) {
+            } else if (ready && view.tab == TAB_GAME && view.game_count && (b & ORBIS_PAD_BUTTON_R2)) renew_ask();
+            else if (ready && view.tab == TAB_GAME && view.game_count && (b & (BTN_YES | ORBIS_PAD_BUTTON_L2))) {
                 if (!view.usb) toast(3, "Plug in a USB drive to back up songs");
                 else if (b & ORBIS_PAD_BUTTON_L2) {
                     run_job(OP_BACKUP_ALL, 0, "Saving songs to your USB drive", "Making a backup of every song");

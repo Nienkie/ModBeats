@@ -70,12 +70,11 @@ int mb_v2_to_v3(const JV *d, double base_bpm, JV **outp, char *err, size_t es){
         for(size_t i = 0; i < markers->n; i++) if(jnum(jget(markers->v[i], "_BPM")) != base_bpm) FAIL("unsupported top-level V2 BPM changes; runtime timing cannot be dropped"); }
     if(jget(d, "_customData") && editor_meta(jget(d, "_customData"), err, es)) return -1;
     const JV *w = jget(d, "_waypoints"); if(w && !(w->t == J_ARR && w->n == 0)) FAIL("nonempty V2 waypoints are unsupported");
-    w = jget(d, "_sliders"); if(w && !(w->t == J_ARR && w->n == 0)) FAIL("unsupported nonempty V2 _sliders");
     w = jget(d, "_specialEventsKeywordFilters"); if(w && !(w->t == J_OBJ && w->n == 0)) FAIL("unsupported nonempty V2 _specialEventsKeywordFilters");
     static const char *top[] = {"_version","_notes","_obstacles","_events","_BPMChanges","_bookmarks","_customData","_waypoints","_sliders","_specialEventsKeywordFilters", NULL};
     if(!only_keys(d, top)) FAIL("unsupported V2 fields");
-    JV *out = jobj(); JV *cn = jarr(), *bn = jarr(), *ob = jarr(), *ev = jarr(), *rot = jarr();
-    jset(out, "version", jstr("3.3.0"));
+    JV *out = jobj(); JV *cn = jarr(), *bn = jarr(), *ob = jarr(), *ev = jarr(), *rot = jarr(), *bpm = jarr(), *boost = jarr();
+    jset(out, "version", jstr("3.3.0")); jset(out, "bpmEvents", bpm); jset(out, "colorBoostBeatmapEvents", boost);
     const JV *notes = jget(d, "_notes");
     static const char *nk[] = {"_time","_lineIndex","_lineLayer","_type","_cutDirection", NULL};
     for(size_t i = 0; notes && notes->t == J_ARR && i < notes->n; i++){
@@ -112,14 +111,33 @@ int mb_v2_to_v3(const JV *d, double base_bpm, JV **outp, char *err, size_t es){
             JV *r = jobj(); jset(r, "b", jdup(t)); jset(r, "e", jint(ty->i - 14)); jset(r, "r", jint(deg[v->i])); jpush(rot, r);
             continue;
         }
+        if(ty->i == 100){   /* official BPM change (2.5 and later) */
+            const JV *m = jget(e, "_floatValue"); if(!t || !m) continue;
+            JV *r = jobj(); jset(r, "b", jdup(t)); jset(r, "m", jdup(m)); jpush(bpm, r); continue;
+        }
         if(ty->i < 0 || ty->i > 13){ jfree(out); jfree(cn); jfree(bn); jfree(ob); jfree(ev); jfree(rot); FAIL("unsupported V2 event/rotation/mod data"); }
         if(!t || !v){ jfree(out); jfree(cn); jfree(bn); jfree(ob); jfree(ev); jfree(rot); FAIL("incomplete V2 event"); }
+        if(ty->i == 5){   /* V3 keeps the second set of light colours in a list of its own */
+            JV *r = jobj(); jset(r, "b", jdup(t)); jset(r, "o", jbool(is_num(v) && jnum(v) == 1)); jpush(boost, r); continue;
+        }
         JV *o = jobj(); jset(o, "b", jdup(t)); jset(o, "et", jint(ty->i)); jset(o, "i", jdup(v));
         const JV *f = jget(e, "_floatValue"); jset(o, "f", f ? jdup(f) : jfloat(1.0));
         jpush(ev, o);
     }
     jset(out, "colorNotes", cn); jset(out, "bombNotes", bn); jset(out, "obstacles", ob); jset(out, "basicBeatmapEvents", ev);
     if(rot->n) jset(out, "rotationEvents", rot); else jfree(rot);
+    {   /* arcs (2.6) */
+        static const char *const from[] = {"_headTime","_colorType","_headLineIndex","_headLineLayer","_headCutDirection","_headControlPointLengthMultiplier","_headControlPointlengthMultiplier",
+            "_tailTime","_tailLineIndex","_tailLineLayer","_tailCutDirection","_tailControlPointLengthMultiplier","_sliderMidAnchorMode"};
+        static const char *const to[] = {"b","c","x","y","d","mu","mu","tb","tx","ty","tc","tmu","m"};
+        const JV *sl = jget(d, "_sliders"); JV *res = jarr();
+        for(size_t i = 0; sl && sl->t == J_ARR && i < sl->n; i++){
+            if(sl->v[i]->t != J_OBJ) continue;
+            JV *a = jobj(); for(int q = 0; q < 13; q++){ const JV *x = jget(sl->v[i], from[q]); if(x) jset(a, to[q], jdup(x)); }
+            jpush(res, a);
+        }
+        if(res->n) jset(out, "sliders", res); else jfree(res);
+    }
     *outp = out; return 0;
 }
 
@@ -277,7 +295,7 @@ int mb_v3_normalize(const JV *d, double bpm, JV **outp, char *err, size_t es){
             JV *e = arr->v[i];
             { const JV *cdx = e->t == J_OBJ ? jget(e, "customData") : NULL;
               if(cdx && !(cdx->t == J_NULL || ((cdx->t == J_OBJ || cdx->t == J_ARR) && cdx->n == 0))){ jfree(w); FAIL("This map needs mods (custom object data). Mod-dependent maps cannot be installed."); }
-              if(cdx){ for(size_t q = 0; q < e->n; q++) if(!strcmp(e->k[q], "customData")){ jfree(e->v[q]); free(e->k[q]); for(size_t z = q + 1; z < e->n; z++){ e->k[z - 1] = e->k[z]; e->v[z - 1] = e->v[z]; } e->n--; break; } } }
+              if(cdx){ for(size_t q = 0; q < e->n; q++) if(!strcmp(e->k[q], "customData")){ jfree(e->v[q]); jrelease(e->k[q]); for(size_t z = q + 1; z < e->n; z++){ e->k[z - 1] = e->k[z]; e->v[z - 1] = e->v[z]; } e->n--; break; } } }
             if(e->t != J_OBJ || !only_keys(e, defs[k].f)){ jfree(w); FAIL("unsupported V3 %s fields", defs[k].k); }
             for(int q = 0; defs[k].f[q]; q++) if(!jget(e, defs[k].f[q])) jset(e, defs[k].f[q], jint(0));
         }

@@ -190,29 +190,31 @@ int mb_web_search(const char *query, int sort, int page, WebSong *out, int max, 
     return k;
 }
 
-typedef struct { FILE *f; size_t n; int bad; } Out;
+typedef struct { FILE *f; size_t n; int bad; volatile int *stop; } Out;
 static int out_add(void *user, const uint8_t *p, size_t n) {
     Out *o = user;
+    if (o->stop && __atomic_load_n(o->stop, __ATOMIC_RELAXED)) return 1;
     if (o->n + n > MAX_ZIP) { o->bad = 2; return 1; }
     if (fwrite(p, 1, n, o->f) != n) { o->bad = 1; return 1; }
     o->n += n;
     return 0;
 }
-int mb_web_download(const WebSong *s, const char *dst, NetProgress prog, void *puser, char *err, size_t es) {
+int mb_web_download(const WebSong *s, const char *dst, NetProgress prog, void *puser, char *err, size_t es) { return mb_web_download_stop(s, dst, prog, puser, NULL, err, es); }
+int mb_web_download_stop(const WebSong *s, const char *dst, NetProgress prog, void *puser, volatile int *stop, char *err, size_t es) {
     if (!valid_host(s->url)) { snprintf(err, es, "This download address is not from BeatSaver."); return -1; }
     char part[600]; snprintf(part, sizeof part, "%s.part", dst);
-    Out o = {fopen(part, "wb"), 0, 0};
-    if (!o.f) { snprintf(err, es, "Cannot write to the USB drive. Is it full or locked?"); return -1; }
+    Out o = {fopen(part, "wb"), 0, 0, stop};
+    if (!o.f) { snprintf(err, es, "The song could not be saved. Is the storage full?"); return -1; }
     int r = mb_net_get(s->url, out_add, &o, prog, puser, err, es);
     int closed = fclose(o.f);
     if (r || o.bad || closed || !o.n) {
         remove(part);
         if (o.bad == 2) snprintf(err, es, "This song is too big for the console (over %u MB).", MAX_ZIP >> 20);
-        else if (o.bad || closed) snprintf(err, es, "Cannot write to the USB drive. Is it full or locked?");
+        else if (o.bad || closed) snprintf(err, es, "The song could not be saved. Is the storage full?");
         else if (!r) snprintf(err, es, "BeatSaver sent an empty file.");
         return -1;
     }
-    if (rename(part, dst)) { remove(part); snprintf(err, es, "Cannot write to the USB drive. Is it full or locked?"); return -1; }
+    if (rename(part, dst)) { remove(part); snprintf(err, es, "The song could not be saved. Is the storage full?"); return -1; }
     return 0;
 }
 

@@ -19,6 +19,7 @@
 #endif
 enum { TAB_USB, TAB_GAME, TAB_WEB };
 enum { POP_NONE, POP_INFO, POP_OK, POP_WARN, POP_ERROR };
+struct WebBadge { char text[16]; int kind; /* toast colours: 1 blue, 2 green, 3 amber, 4 red, 5 yellow */ };
 typedef struct {
     int state;               /* SETUP_* */
     int tab, usb, selected;
@@ -49,6 +50,10 @@ typedef struct {
     int hub, hub_sel;  /* start screen with big choices (0 = BeatSaver, 1 = USB drive, 2 = In Beat Saber) */
     int loading;       /* the console is still reading something: show placeholders, never "no songs" */
     int kb; const char *kb_title, *kb_text; int kb_row, kb_col, kb_shift;
+    const struct WebBadge *badges; /* per BeatSaver result (Beta) */
+    const struct WebBadge *game_badges; /* per installed song (Beta) */
+    int old_songs;                 /* installed songs that can be made again with a newer converter */
+    const char *queue;             /* what the download queue is doing, NULL or "" = nothing */
 } View;
 #define KB_ROWS 5
 int ui_kb_cols(int row);

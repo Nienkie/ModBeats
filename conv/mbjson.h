@@ -12,7 +12,9 @@ struct JV {
     char **k;                       /* object keys (NUL-terminated) */
 };
 JV *jparse(const char *text, size_t len, char *err, size_t errsz); /* NULL on error; skips UTF-8 BOM */
+JV *jparse_chart(const char *text, size_t len, char *err, size_t errsz); /* same, but bulky mod data becomes null */
 void jfree(JV *v);
+void jrelease(void *p);   /* frees one key or string of a JV */
 JV *jnew(JType t);
 JV *jint(int64_t i);
 JV *jfloat(double f);

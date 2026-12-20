@@ -11,12 +11,14 @@ typedef struct {
     char cover[160]; /* cover image address (BeatSaver CDN), may be empty */
     int up, down;     /* votes */
     char tags[96];    /* comma separated */
-    char blocked[80]; /* empty = fine; otherwise why the console cannot use this map */
+    char blocked[80]; /* PC mods this map asks for; it is installed without their effects */
 } WebSong;
 /* query may be empty (browse). UTF-8. Returns the number of results (>= 0) or -1 with err filled. */
 int mb_web_search(const char *query, int sort, int page, WebSong *out, int max, int *pages, char *err, size_t es);
 /* Downloads the zip of one result into dst (written as dst.part first). Returns 0 or -1 with err. */
 int mb_web_download(const WebSong *s, const char *dst, NetProgress prog, void *puser, char *err, size_t es);
+/* Same; setting *stop to 1 from another thread ends it. */
+int mb_web_download_stop(const WebSong *s, const char *dst, NetProgress prog, void *puser, volatile int *stop, char *err, size_t es);
 /* One map by its key (the PC app's "paste a link"). 0 or -1 with err. */
 /* One map by its hash (SHA1, 40 hex): the details of a song that is already installed. */
 int mb_web_by_hash(const char *hash, WebSong *out, char *err, size_t es);

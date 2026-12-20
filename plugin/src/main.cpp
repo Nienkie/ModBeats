@@ -1740,8 +1740,10 @@ static int additive_read_menu(const BsdAdditive::MenuFileSpec& spec,BsdAdditive:
 }
 // The shell needs a file URI. Failure only loses the toast icon, never song loading.
 static bool prepare_notification_icon(void) {
-    const char* path="/data/GoldHEN/plugins/modbeats-logo.png";
-    const char* temp="/data/GoldHEN/plugins/modbeats-logo.png.stage";
+    // A new name with the new logo: the shell can keep showing an old picture under a name it knows.
+    const char* path="/data/GoldHEN/plugins/modbeats-logo2.png";
+    const char* temp="/data/GoldHEN/plugins/modbeats-logo2.png.stage";
+    sceKernelUnlink("/data/GoldHEN/plugins/modbeats-logo.png");sceKernelUnlink(temp);
     uint64_t hash=UINT64_C(14695981039346656037);
     for(size_t i=0;i<ModBeatsBrand::kLogoBytes;++i){hash^=ModBeatsBrand::kLogoPng[i];hash*=UINT64_C(1099511628211);}
     BsdAdditive::MenuFileDiagnostic diagnostic;
@@ -1920,6 +1922,9 @@ static void additive_load_all_hook(void* model, const void* method) {
         diagnostic.palette_element?diagnostic.palette_element:"<null>",
         (unsigned long)diagnostic.palette_count,(unsigned long)diagnostic.palette_stored,
         diagnostic.palette_bounds?1:0);log_write(evidence);}
+    {const BsdAdditive::PaletteCache& colours=BsdAdditive::palette_cache();
+        if(colours.made||colours.skipped){snprintf(message,sizeof(message),"[ADDITIVE COLOURS] made=%u skipped=%u last problem=%s",
+            colours.made,colours.skipped,colours.stage?colours.stage:"none");log_write(message);}}
     snprintf(message, sizeof(message), "[ADDITIVE] %s; stage=%s repo=%d counts=%lu/%lu/%lu model_count=%d; pack=%s",
         BsdAdditive::result_name(result), diagnostic.stage, diagnostic.repository,
         (unsigned long)diagnostic.counts[0], (unsigned long)diagnostic.counts[1],
@@ -2182,7 +2187,7 @@ extern "C" int module_start(size_t argc, const void *args) {
         }
         if(prepare_notification_icon()) {
             notif.useIconImageUri=1;
-            snprintf(notif.iconUri,sizeof(notif.iconUri),"file:///data/GoldHEN/plugins/modbeats-logo.png");
+            snprintf(notif.iconUri,sizeof(notif.iconUri),"file:///data/GoldHEN/plugins/modbeats-logo2.png");
         } else log_write("[BRANDING] custom notification icon unavailable; using normal toast");
         sceKernelSendNotificationRequest(0,&notif,sizeof(notif),0);
     }

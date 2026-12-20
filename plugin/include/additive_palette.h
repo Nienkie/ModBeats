@@ -100,4 +100,34 @@ inline Result copy_authored_palette(const Api& a,Roots& roots,void* source,const
     for(size_t i=0;i<9;++i){float got[4];a.field_get_value(copy,field(a,c,names[i],offsets[i]),got);if(memcmp(got,values[i],16))return VerificationFailed;}
     *output=copy;return Added;
 }
+// Colours are decoration: a level whose colours cannot be made keeps the colours
+// of its environment instead of taking the whole song list down with it.
+// The scheme of an environment is looked up once and stays rooted for this run.
+struct PaletteCache { char names[40][64]; void* schemes[40]; size_t count; unsigned made, skipped, misses; const char* stage; };
+inline PaletteCache& palette_cache(){ static PaletteCache c; return c; }
+inline void* optional_palette(const Api& a,Roots& roots,const PaletteApis* e,void* environment,
+                              void* scheme,const ProbePalette& palette,Diagnostic* d){
+    PaletteCache& cache=palette_cache();const size_t mark=roots.count;Diagnostic local;
+    void* copy=NULL;Result result=Added;
+    if(!scheme){
+        for(size_t i=0;i<cache.count&&!scheme;++i)if(ascii_equals(a,environment,cache.names[i]))scheme=cache.schemes[i];
+        if(!scheme){
+            if(cache.misses>=40){++cache.skipped;return NULL;}
+            result=environment_palette(a,roots,e,environment,&scheme,&local);
+            if(result!=Added)++cache.misses;
+            else if(cache.count<40){
+                int32_t n=a.string_length(environment);const uint16_t* t=a.string_chars(environment);bool plain=n>0&&n<64&&t;
+                for(int32_t k=0;plain&&k<n;++k){if(t[k]<33||t[k]>126)plain=false;else cache.names[cache.count][k]=(char)t[k];}
+                if(plain&&a.gchandle_new(scheme,true)){cache.names[cache.count][n]=0;cache.schemes[cache.count++]=scheme;}
+            }
+        }
+    }
+    if(result==Added)result=copy_authored_palette(a,roots,scheme,palette,&copy,&local);
+    if(d&&local.palette_rank>=0){d->palette_rank=local.palette_rank;d->palette_count=local.palette_count;d->palette_stored=local.palette_stored;
+        d->palette_element=local.palette_element;d->palette_element_ns=local.palette_element_ns;d->palette_bounds=local.palette_bounds;}
+    if(result!=Added){cache.stage=local.stage;++cache.skipped;roots.release_to(mark);return NULL;}
+    ++cache.made;
+    roots.release_to(mark);                       // only the finished copy has to stay
+    return roots.keep(copy)?copy:NULL;
+}
 } // namespace

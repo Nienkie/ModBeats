@@ -205,13 +205,15 @@ static int lib_load(const char *path, Lib *l) {
     int extra = fgetc(f) != EOF, bad = ferror(f); fclose(f);
     return extra || bad ? -1 : lib_parse(l);
 }
-/* Append entry 0 of `add` to `base`, upgrading both to the newer format. */
-static int lib_merge(const Lib *base, const Lib *add, Lib *out) {
+/* Puts entry 0 of `add` in place of entry `at` of `base`, or behind the last one when at < 0. Upgrades both to the newer format. */
+static int lib_merge(const Lib *base, const Lib *add, int at, Lib *out) {
     int version = base->version > add->version ? base->version : add->version;
     size_t o = 24;
-    for (int i = 0; i <= base->count; i++) {
-        const Lib *src = i < base->count ? base : add;
-        int k = i < base->count ? i : 0;
+    const int total = base->count + (at < 0);
+    for (int i = 0; i < total; i++) {
+        const int fresh = at < 0 ? i == base->count : i == at;
+        const Lib *src = fresh ? add : base;
+        int k = fresh ? 0 : i;
         size_t n = src->at[k + 1] - src->at[k];
         if (o + n + 64 > LIBMAX) return -1;
         memcpy(out->data + o, src->data + src->at[k], n); o += n;
@@ -223,7 +225,7 @@ static int lib_merge(const Lib *base, const Lib *add, Lib *out) {
         if (src->version < 4 && version >= 4) { put32(out->data + o, 0); o += 4; }
     }
     memcpy(out->data, "BSDALIB", 7); out->data[7] = (uint8_t)('0' + version);
-    put32(out->data + 20, (uint32_t)base->count + 1);
+    put32(out->data + 20, (uint32_t)total);
     put32(out->data + 8, (uint32_t)(o - 20));
     uint64_t h = fnv(out->data + 20, o - 20);
     put32(out->data + 12, (uint32_t)h); put32(out->data + 16, (uint32_t)(h >> 32));
@@ -566,6 +568,13 @@ int mb_installed(const Cfg *c, Song *songs, int max) {
             if (f) { if (fread(b, 1, sizeof b, f) == sizeof b && !memcmp(b, "ORBSSRC1", 8)) { memcpy(songs[i].hash, b + 109, 40); songs[i].hash[40] = 0; } fclose(f); }
             for (char *h = songs[i].hash; *h; h++) *h = (char)tolower((unsigned char)*h);
         }
+        { /* which converter made it; nothing there = before Beta 1.3 */
+            char sp[P], rel[200], t[4096] = ""; snprintf(rel, sizeof rel, ADD "/%s-media/map-info.json", have.id[i]); data_path(c, sp, rel);
+            FILE *f = fopen(sp, "rb"); const char *v;
+            if (f) { t[fread(t, 1, sizeof t - 1, f)] = 0; fclose(f); }
+            songs[i].old = !((v = strstr(t, "\"converter\":")) && atoi(v + 12) >= MB_CONVERTER);
+            songs[i].chroma = !songs[i].old && strstr(t, "\"chroma\":1") != NULL;
+        }
     }
     qsort(songs, (size_t)n, sizeof *songs, by_title);
     return n;
@@ -599,7 +608,7 @@ static int import_impl(const Cfg *c, const char *file, char *msg, size_t n) {
     for (int i = 0; i < have.count; i++)
         if (!strcmp(have.id[i], id)) { snprintf(msg, n, "Already in Beat Saber."); return 0; }
     if (have.count >= 64) return fail(msg, n, "The list is full (64 songs). Remove a song first.");
-    if (lib_merge(&have, &one, &merged)) return fail(msg, n, "This song does not fit in the song list.");
+    if (lib_merge(&have, &one, -1, &merged)) return fail(msg, n, "This song does not fit in the song list.");
 
     static const char *need[3] = {"%s.bundle", "%s-media/song-cover.png", "%s-media/preview.wav"};
     for (int i = 0; i < 3; i++) {
@@ -683,6 +692,117 @@ int mb_import_checked(const Cfg *c, const char *file, const char *expect, char *
     conv_note[0] = 0;
     return r;
 }
+/* Writes one song file next to its final name and moves it into place. The contents come from memory, so there is nothing to compare with. */
+static int put_file(const char *path, const void *data, size_t len) {
+    char tmp[P]; struct stat st; snprintf(tmp, P, "%.1000s.new", path);
+    if (parent_dirs(path)) return -1;
+    int fd = open(tmp, O_WRONLY | O_CREAT | O_TRUNC, 0777), bad = fd < 0;
+    for (size_t at = 0; !bad && at < len; ) {
+        size_t want = len - at > (4u << 20) ? (4u << 20) : len - at; ssize_t w = write(fd, (const char *)data + at, want);
+        if (w <= 0) bad = 1; else { at += (size_t)w; prog_add(w); }
+    }
+    if (fd >= 0) { if (fsync(fd)) bad = 1; if (close(fd)) bad = 1; }
+    chmod(tmp, 0777);
+    if (bad || stat(tmp, &st) || (size_t)st.st_size != len || rename(tmp, path)) { unlink(tmp); return -1; }
+    return 0;
+}
+/* Renewing a song. The new files wait in their own folder; "ok" lists them once everything is there. From then on the swap is always
+   finished, if needed at the next start, so the song list never points at half a song. */
+#define RENEW ADD "/renew"
+static void rm_tree(const char *path, int depth);
+static int renew_finish(const Cfg *c) {
+    char dir[P], path[P], to[P], list[2048]; int bad = 0;
+    data_path(c, dir, RENEW); if (!exists(dir)) return 0;
+    snprintf(path, P, "%.900s/ok", dir);
+    FILE *f = fopen(path, "rb");
+    if (f) {
+        size_t l = fread(list, 1, sizeof list - 1, f); list[l] = 0; fclose(f); int k = 0;
+        for (char *s = strtok(list, "\n"); s; s = strtok(NULL, "\n"), k++) {
+            char rel[300]; snprintf(path, P, "%.900s/%d", dir, k); snprintf(rel, sizeof rel, ADD "/%.200s", s); data_path(c, to, rel);
+            if (exists(path) && (parent_dirs(to) || rename(path, to))) bad = 1;   /* not there = already moved */
+        }
+        sync();
+    }
+    if (!bad) { snprintf(path, P, "%.900s/ok", dir); unlink(path); rm_tree(dir, 0); }   /* the list goes first */
+    return bad ? -1 : 0;
+}
+static int renew_swap(const Cfg *c, const MbSong *song, const Lib *next, char *msg, size_t n) {
+    static Lib check;
+    char dir[P], path[P], list[2048] = ""; int k = 0; size_t l = 0;
+    data_path(c, dir, RENEW); rm_tree(dir, 0);
+    if (mkdirs(dir)) return fail(msg, n, "Copying failed. Is the PS4 storage full?");
+    for (int i = 0; i <= song->nfiles; i++) {   /* the song list is the last one */
+        const int last = i == song->nfiles; const char *name = last ? "library.bin" : song->files[i].name;
+        if (!last && !strcmp(name, "library.bin")) continue;
+        snprintf(path, P, "%.900s/%d", dir, k++);
+        if (put_file(path, last ? next->data : song->files[i].data, last ? next->len : song->files[i].len) || (last && lib_load(path, &check))) { rm_tree(dir, 0); return fail(msg, n, "Copying failed. Is the PS4 storage full?"); }
+        l += (size_t)snprintf(list + l, sizeof list - l, "%s\n", name);
+    }
+    if (game_closed(c, msg, n)) { rm_tree(dir, 0); return -1; }
+    sync(); snprintf(path, P, "%.900s/ok", dir);
+    if (put_file(path, list, l)) { rm_tree(dir, 0); return fail(msg, n, "Copying failed. Is the PS4 storage full?"); }
+    if (renew_finish(c)) return fail(msg, n, "The new version could not be put in place. Close ModBeats and open it again.");
+    return 0;
+}
+/* renew = id of the installed song that is made again, NULL = a new song */
+static int install_zip(const Cfg *c, const char *zippath, const char *renew, const char *expect, char *msg, size_t n) {
+    static Lib have, one, merged; static MbSong song;
+    char lib[P], tpl[P], a[P], err[256] = ""; uint8_t *zip = NULL, *tb = NULL; size_t zl = 0, tl = 0;
+    if (game_closed(c, msg, n)) return -1;
+    if (!template_ready(c)) return fail(msg, n, "The game template is missing. Run the first-time setup again.");
+    data_path(c, lib, ADD "/library.bin"); data_path(c, tpl, AFR "/game_data/" ASSET);
+    if (lib_load(lib, &have)) return fail(msg, n, "The song list on the PS4 cannot be read.");
+    int at = -1;
+    if (renew) {
+        if (renew_finish(c) || lib_load(lib, &have)) return fail(msg, n, "The song list on the PS4 cannot be read.");
+        for (int i = 0; i < have.count; i++) if (!strcmp(have.id[i], renew)) at = i;
+        if (at < 0) return fail(msg, n, "This song is no longer in the list.");
+    } else if (have.count >= MAX_INSTALLED) return fail(msg, n, "The list is full (64 songs). Remove a song first.");
+    if (read_whole(zippath, &zip, &zl, 100u * 1024 * 1024)) return fail(msg, n, "The download cannot be read (or it is larger than 100 MB).");
+    if (read_whole(tpl, &tb, &tl, MAX_TEMPLATE)) { free(zip); return fail(msg, n, "The game template cannot be read."); }
+    prog_begin(c, 100); prog_lo = 0; prog_hi = 85;
+    mb_keep_id = renew;
+    int r = mb_convert_zip(zip, zl, tb, tl, &song, conv_step, NULL, err, sizeof err);
+    mb_keep_id = NULL;
+    free(zip); free(tb);
+    if (r) return fail(msg, n, "%s", err[0] ? err : "This song cannot be converted.");
+    r = -1;
+    const char *id = song.level_id; long long total = 0; int made = 0;
+    for (int i = 0; i < song.nfiles; i++) { total += (long long)song.files[i].len; if (!strcmp(song.files[i].name, "library.bin") && song.files[i].len <= LIBMAX) { memcpy(one.data, song.files[i].data, song.files[i].len); one.len = song.files[i].len; } }
+    if (expect && expect[0] && strcasecmp(expect, song.sha1)) { fail(msg, n, "The downloaded song does not match what BeatSaver lists (hash mismatch). Nothing was added."); goto done; }
+    if (lib_parse(&one) || one.count != 1 || strcmp(one.id[0], id)) { fail(msg, n, "This song cannot be converted."); goto done; }
+    for (int i = 0; !renew && i < have.count; i++) if (!strcmp(have.id[i], id)) { snprintf(msg, n, "Already in Beat Saber."); r = 0; goto done; }
+    if (lib_merge(&have, &one, at, &merged)) { fail(msg, n, "This song does not fit in the song list."); goto done; }
+    if (game_closed(c, msg, n)) goto done;
+    prog_done = 0; prog_total = total + 1; prog_lo = 85; prog_hi = 100;
+    if (renew) {
+        r = renew_swap(c, &song, &merged, msg, n);
+        if (!r) snprintf(msg, n, "Updated.%s%s", song.note[0] ? " Note: " : "", song.note);
+        goto done;
+    }
+    made = 1;
+    for (int i = 0; i < song.nfiles; i++) {
+        if (!strcmp(song.files[i].name, "library.bin")) continue;
+        data_path(c, a, ADD); size_t l = strlen(a); snprintf(a + l, P - l, "/%s", song.files[i].name);
+        if (put_file(a, song.files[i].data, song.files[i].len)) { fail(msg, n, "Copying failed. Is the PS4 storage full?"); goto done; }
+    }
+    if (lib_publish(c, &merged, have.count, msg, n)) goto done;
+    r = 0;
+    snprintf(msg, n, "Added to Beat Saber.%s%s", song.note[0] ? " Note: " : "", song.note);
+done:
+    if (r && made) for (int i = 0; i < song.nfiles; i++) {   /* not in the list, so do not leave its files behind */
+        data_path(c, a, ADD); size_t l = strlen(a); snprintf(a + l, P - l, "/%s", song.files[i].name);
+        if (strcmp(song.files[i].name, "library.bin")) unlink(a);
+    }
+    mb_song_free(&song);
+    return r;
+}
+int mb_install_zip(const Cfg *c, const char *zip, const char *expect, char *msg, size_t n) { int r = install_zip(c, zip, NULL, expect, msg, n); prog_end(); return r; }
+int mb_renew_zip(const Cfg *c, const char *id, const char *zip, const char *expect, char *msg, size_t n) {
+    if (strlen(id) != 37 || strncmp(id, "bsd_additive_", 13) || strspn(id + 13, "0123456789abcdef") != 24) return fail(msg, n, "Unknown song.");
+    int r = install_zip(c, zip, id, expect, msg, n); prog_end(); return r;
+}
+
 int mb_import(const Cfg *c, const char *file, char *msg, size_t n) { return mb_import_checked(c, file, NULL, msg, n); }
 
 int mb_remove(const Cfg *c, const char *id, char *msg, size_t n) {
@@ -857,6 +977,19 @@ static long count_tree(const char *path, int depth) {
     }
     closedir(d);
     return n;
+}
+void mb_clean_leftovers(const Cfg *c) {
+    static const char *const where[2] = {AFR "/modbeats-online", ADD}, *const what[2][2] = {{".zip", ".part"}, {".new", ".new"}};
+    char path[P], sub[P]; struct dirent *e;
+    renew_finish(c);
+    for (int i = 0; i < 2; i++) {
+        data_path(c, path, where[i]); DIR *d = opendir(path); if (!d) continue;
+        while ((e = readdir(d))) {
+            const char *dot = strrchr(e->d_name, '.');
+            if (dot && (!strcmp(dot, what[i][0]) || !strcmp(dot, what[i][1]))) { snprintf(sub, P, "%.700s/%s", path, e->d_name); unlink(sub); }
+        }
+        closedir(d);
+    }
 }
 /* full = 0: reinstall (plugin, plugins.ini line and settings are redone, songs stay)
    full = 1: remove the mod and every song it added. */

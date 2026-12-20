@@ -9,3 +9,5 @@ int mb_net_get(const char *url, NetSink sink, void *user, NetProgress prog, void
 /* Call once, before a second thread uses the network. */
 void mb_net_lock_init(void);
 extern int mb_net_fast; /* set around quick checks */
+/* The calling thread gets its own connection, so a long download does not hold up searches and covers. One thread only. */
+void mb_net_background(void);

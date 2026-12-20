@@ -17,6 +17,7 @@
 #define PANELC RGB(10, 36, 84)
 #define MINT RGB(70, 210, 160)
 #define AMBER RGB(255, 184, 64)
+#define YELLOW RGB(255, 226, 60)
 #define RED RGB(255, 96, 116)
 #define SKY RGB(70, 180, 255)
 
@@ -171,7 +172,7 @@ static void fit(const char *s, int face, int maxw, char *out, int os) {
 }
 
 /* ---- PlayStation button glyphs: every face button is a round badge ---- */
-enum { K_CROSS, K_CIRCLE, K_SQUARE, K_TRIANGLE, K_OPTIONS, K_L1, K_R1, K_L2, K_DPAD };
+enum { K_CROSS, K_CIRCLE, K_SQUARE, K_TRIANGLE, K_OPTIONS, K_L1, K_R1, K_L2, K_R2, K_DPAD };
 #define GLYPH 38
 static int swap_confirm;
 void ui_invalidate(void);
@@ -188,8 +189,8 @@ static uint32_t glyph_color(int kind) {
 static int glyph(uint32_t *fb, int x, int y, int kind) { /* top-left at x,y; returns the width */
     if (swap_confirm && kind == K_CROSS) kind = K_CIRCLE; else if (swap_confirm && kind == K_CIRCLE) kind = K_CROSS;
     uint32_t c = glyph_color(kind);
-    if (kind == K_L1 || kind == K_R1 || kind == K_L2 || kind == K_OPTIONS) {
-        const char *s = kind == K_L1 ? "L1" : kind == K_L2 ? "L2" : "R1";
+    if (kind == K_L1 || kind == K_R1 || kind == K_L2 || kind == K_R2 || kind == K_OPTIONS) {
+        const char *s = kind == K_L1 ? "L1" : kind == K_L2 ? "L2" : kind == K_R2 ? "R2" : "R1";
         int w = kind == K_OPTIONS ? 56 : 54;
         panel(fb, x, y + 3, w, GLYPH - 6, (GLYPH - 6) / 2, 46);
         if (kind == K_OPTIONS) for (int i = -1; i <= 1; i++) line(fb, x + 17, y + GLYPH / 2.f + i * 6, x + 39, y + GLYPH / 2.f + i * 6, 2.6f, TXT2);
@@ -413,6 +414,12 @@ static void hub(uint32_t *fb, const View *v) {
 
 /* ---- song screens ---- */
 static const char *section_name(int tab) { return tab == TAB_WEB ? "BeatSaver" : tab == TAB_USB ? "USB drive" : "In Beat Saber"; }
+static const char *web_badge(const View *v, int i, uint32_t *col) {
+    static const uint32_t c[] = {SKY, SKY, MINT, AMBER, RED, YELLOW};
+    const struct WebBadge *b = v->tab == TAB_WEB ? v->badges : v->tab == TAB_GAME ? v->game_badges : NULL;
+    if (!b || !b[i].text[0]) return NULL;
+    *col = c[b[i].kind]; return b[i].text;
+}
 static void left_panel(uint32_t *fb, const View *v) {
     const int x = 90, w = 520, cs = 320, cx = x + (w - cs) / 2, cy = 232;
     panel(fb, x, 210, w, 700, 28, 20);
@@ -424,7 +431,8 @@ static void left_panel(uint32_t *fb, const View *v) {
     if (img) pic(fb, cx, cy, cs, 28, img, isz); else avatar(fb, cx, cy, cs, s->title);
     const char *badge = NULL; uint32_t bc = MINT;
     if (s->state == SONG_INSTALLED && v->tab != TAB_GAME) badge = "ADDED";
-    else if (s->state == SONG_BAD) { badge = v->tab == TAB_WEB ? "UNSUPPORTED" : "DAMAGED"; bc = RED; }
+    else if (s->state == SONG_BAD) { badge = "DAMAGED"; bc = RED; }
+    else badge = web_badge(v, v->selected, &bc);
     if (badge) { box(fb, cx + 16, cy + cs - 16 - 40, pill_w(badge) + 8, 40, 20, RGB(4, 20, 50)); pill(fb, cx + 20, cy + cs - 16 - 37, badge, bc); }
     char lines[2][128];
     int n = wrap(s->title, B26, w - 60, lines, 2), y = cy + cs + 16;
@@ -453,9 +461,10 @@ static void list(uint32_t *fb, const View *v) {
         int right = rx + rw_ - 18;
         const char *b1 = NULL, *b2 = NULL;
         if (v->tab != TAB_GAME && v->songs[i].state == SONG_INSTALLED) b1 = "ADDED";
-        if (v->songs[i].state == SONG_BAD) b2 = v->tab == TAB_WEB ? "UNSUPPORTED" : "DAMAGED";
+        uint32_t c2 = RED;
+        if (v->songs[i].state == SONG_BAD) b2 = "DAMAGED"; else if (!b1) b2 = web_badge(v, i, &c2);
         if (b1) { right -= pill_w(b1); pill(fb, right, y + 16, b1, MINT); right -= 12; }
-        if (b2) { right -= pill_w(b2); pill(fb, right, y + 16, b2, RED); right -= 12; }
+        if (b2) { right -= pill_w(b2); pill(fb, right, y + 16, b2, c2); right -= 12; }
         char shown[200];
         fit(t, M26, right - (rx + 92), shown, sizeof shown);
         tx(fb, rx + 92, ctr(y, RH - 10, M26), shown, M26, sel ? INK : TXT2, right - (rx + 92));
@@ -523,7 +532,9 @@ static void toast(uint32_t *fb, const View *v) {
 static void footer(uint32_t *fb, const View *v) {
     if (v->toast_left > 0 && v->toast) toast(fb, v);
     if (!(v->toast_left > 0 && v->toast) || 1) {
-        if (v->status && !v->hub && !v->loading) { char t[200]; fit(v->status, M20, 1740, t, sizeof t); rich(fb, 90, 932, t, M20, SUB); }
+        int room = 1740;
+        if (v->queue && v->queue[0]) { char q[260]; fit(v->queue, M20, 1060, q, sizeof q); int w = tw(q, M20); tx(fb, SCREEN_W - 90 - w, 932, q, M20, SKY, w + 4); room -= w + 30; }
+        if (v->status && !v->hub && !v->loading) { char t[200]; fit(v->status, M20, room, t, sizeof t); rich(fb, 90, 932, t, M20, SUB); }
     }
     int x = 90, y = 984;
     if (v->hub) {
@@ -555,6 +566,7 @@ static void footer(uint32_t *fb, const View *v) {
     } else {
         x = hint(fb, x, y, K_CROSS, "Back up to USB");
         x = hint(fb, x, y, K_L2, "Back up all");
+        if (v->old_songs) x = hint(fb, x, y, K_R2, "Update old songs");
         x = hint(fb, x, y, K_SQUARE, "Remove");
         x = hint(fb, x, y, K_TRIANGLE, "Refresh");
         x = hint(fb, x, y, K_OPTIONS, "Options");
@@ -712,7 +724,7 @@ int ui_draw(uint32_t *fb, const View *v) {
     sig = hash_add(sig, scalars, sizeof scalars);
     sig = hash_add(sig, &v->art, sizeof v->art);
     sig = hash_str(sig, v->status);
-    sig = hash_str(sig, v->detail); sig = hash_str(sig, v->sort_label);
+    sig = hash_str(sig, v->queue); sig = hash_str(sig, v->detail); sig = hash_str(sig, v->sort_label);
     sig = hash_add(sig, &v->web_count, sizeof v->web_count);
     if (v->toast_left > 0) sig = hash_str(sig, v->toast);
     int rebuilt = 0;

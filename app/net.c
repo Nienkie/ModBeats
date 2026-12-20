@@ -24,11 +24,11 @@ static int net_start(char *err, size_t es) {
         sceSysmoduleLoadModuleInternal(ORBIS_SYSMODULE_INTERNAL_HTTP) < 0 ||
         sceSysmoduleLoadModuleInternal(ORBIS_SYSMODULE_INTERNAL_SSL) < 0) goto fail;
     sceNetInit();
-    net_pool = sceNetPoolCreate("modbeats", 64 * 1024, 0);
+    net_pool = sceNetPoolCreate("modbeats", 128 * 1024, 0);
     if (net_pool < 0) goto fail;
-    ssl_ctx = sceSslInit(512 * 1024);
+    ssl_ctx = sceSslInit(1024 * 1024);
     if (ssl_ctx < 0) goto fail;
-    http_ctx = sceHttpInit(net_pool, ssl_ctx, 512 * 1024);
+    http_ctx = sceHttpInit(net_pool, ssl_ctx, 1024 * 1024);
     if (http_ctx < 0) goto fail;
     return 0;
 fail:
@@ -38,7 +38,7 @@ fail:
 }
 
 /* *sent = 1 once any body bytes reached the sink (so a retry is not safe). */
-static int get_once(const char *url, int verify, NetSink sink, void *user, NetProgress prog, void *puser,
+static int get_once(int lane, const char *url, int verify, NetSink sink, void *user, NetProgress prog, void *puser,
                     int *status_out, int *code_out, int *sent) {
     int tpl = -1, conn = -1, req = -1, ret, result = -1;
     *code_out = 0; *status_out = 0;
@@ -66,10 +66,10 @@ static int get_once(const char *url, int verify, NetSink sink, void *user, NetPr
     if (status != 200) goto done;
     int32_t ctype = 0; size_t clen = 0; long total = -1;
     if (sceHttpGetResponseContentLength(req, &ctype, &clen) >= 0 && ctype == ORBIS_HTTP_CONTENTLEN_EXIST) total = (long)clen;
-    static uint8_t buf[64 * 1024];
+    static uint8_t bufs[2][64 * 1024]; uint8_t *buf = bufs[lane];
     long got = 0;
     for (;;) {
-        int32_t k = sceHttpReadData(req, buf, sizeof buf);
+        int32_t k = sceHttpReadData(req, buf, sizeof bufs[0]);
         if (k < 0) { *code_out = k; goto done; }
         if (k == 0) { result = 0; break; }
         *sent = 1;
@@ -84,23 +84,34 @@ done:
     return result;
 }
 
-/* One request at a time: the cover thread and the worker thread share the connection state. */
-static OrbisPthreadMutex net_lock; static int net_lock_ready;
-void mb_net_lock_init(void) { if (!net_lock_ready) { scePthreadMutexInit(&net_lock, NULL, "mbnet"); net_lock_ready = 1; } }
-static int net_get_locked(const char *url, NetSink sink, void *user, NetProgress prog, void *puser, char *err, size_t es);
+/* One request at a time per connection: 0 = searches, covers and details, 1 = the download queue. */
+static OrbisPthreadMutex net_lock[2], start_lock; static int net_lock_ready; static OrbisPthread back; static int have_back;
+void mb_net_lock_init(void) {
+    if (net_lock_ready) return;
+    for (int i = 0; i < 2; i++) scePthreadMutexInit(&net_lock[i], NULL, "mbnet");
+    scePthreadMutexInit(&start_lock, NULL, "mbnetup"); net_lock_ready = 1;
+}
+/* the SDK header declares scePthreadSelf without its return value */
+extern OrbisPthread self_(void) __asm__("scePthreadSelf");
+void mb_net_background(void) { back = self_(); have_back = 1; }
+static int net_get_locked(int lane, const char *url, NetSink sink, void *user, NetProgress prog, void *puser, char *err, size_t es);
 int mb_net_get(const char *url, NetSink sink, void *user, NetProgress prog, void *puser, char *err, size_t es) {
-    if (net_lock_ready) scePthreadMutexLock(&net_lock);
-    int r = net_get_locked(url, sink, user, prog, puser, err, es);
-    if (net_lock_ready) scePthreadMutexUnlock(&net_lock);
+    int lane = have_back && self_() == back;
+    if (net_lock_ready) scePthreadMutexLock(&net_lock[lane]);
+    int r = net_get_locked(lane, url, sink, user, prog, puser, err, es);
+    if (net_lock_ready) scePthreadMutexUnlock(&net_lock[lane]);
     return r;
 }
-static int net_get_locked(const char *url, NetSink sink, void *user, NetProgress prog, void *puser, char *err, size_t es) {
-    if (net_start(err, es)) return -1;
+static int net_get_locked(int lane, const char *url, NetSink sink, void *user, NetProgress prog, void *puser, char *err, size_t es) {
+    if (net_lock_ready) scePthreadMutexLock(&start_lock);
+    int up = net_start(err, es);
+    if (net_lock_ready) scePthreadMutexUnlock(&start_lock);
+    if (up) return -1;
     int status = 0, code = 0, sent = 0;
-    if (get_once(url, 1, sink, user, prog, puser, &status, &code, &sent) == 0) return 0;
+    if (get_once(lane, url, 1, sink, user, prog, puser, &status, &code, &sent) == 0) return 0;
     if (!status && !sent && code != 0x7fffffff) {
         /* No answer at all: possibly the certificate check. The data is public and checked afterwards, so try once without it. */
-        if (get_once(url, 0, sink, user, prog, puser, &status, &code, &sent) == 0) return 0;
+        if (get_once(lane, url, 0, sink, user, prog, puser, &status, &code, &sent) == 0) return 0;
     }
     if (code == 0x7fffffff) snprintf(err, es, "The download was stopped.");
     else if (status == 404) snprintf(err, es, "BeatSaver does not have this file (404).");

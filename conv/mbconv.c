@@ -61,10 +61,21 @@ typedef struct {
     ZEnt *z; int nz; const uint8_t *zip; size_t zlen; char prefix[256];
     char vname[26][40]; Blob vfile[26]; int nv; int v4_skipped;   /* files made by the Info v4 reader */
 } Zip;
+static int leaves_folder(const char *n){
+    for(const char *p = n; p; p = strchr(p, '/') ? strchr(p, '/') + 1 : NULL) if(p[0] == '.' && p[1] == '.' && (!p[2] || p[2] == '/')) return 1;
+    return 0;
+}
+/* What a map asks for; nothing is refused for it, the mod parts are taken off. */
+static void note_mods(const JV *list){
+    for(size_t i = 0; list && list->t == J_ARR && i < list->n; i++){
+        const char *s = list->v[i]->t == J_STR ? list->v[i]->s : "";
+        mb_warn.mods |= !strcmp(s, "Chroma") ? MB_MOD_CHROMA : !strcmp(s, "Noodle Extensions") ? MB_MOD_NOODLE : !strcmp(s, "Mapping Extensions") ? MB_MOD_MAPEXT : MB_MOD_OTHER;
+    }
+}
 static Blob zfile(Zip *Z, const char *name){
     Blob b = {0};
     for(int i = 0; name && i < Z->nv; i++) if(!strcmp(Z->vname[i], name)){ b.d = malloc(Z->vfile[i].n + 1); if(b.d){ memcpy(b.d, Z->vfile[i].d, Z->vfile[i].n); b.d[Z->vfile[i].n] = 0; b.n = Z->vfile[i].n; } return b; }
-    if(!name || !*name || strchr(name, '\\') || name[0] == '/' || strstr(name, "..")) return b;
+    if(!name || !*name || strchr(name, '\\') || name[0] == '/' || leaves_folder(name)) return b;
     char full[600]; snprintf(full, sizeof full, "%s%s", Z->prefix, name);
     for(int pass = 0; pass < 2 && !b.d; pass++)
         for(int i = 0; i < Z->nz; i++) if(pass ? !strcasecmp(Z->z[i].name, full) : !strcmp(Z->z[i].name, full)){ b.d = zip_get(Z->zip, Z->zlen, &Z->z[i], &b.n); break; }
@@ -85,8 +96,14 @@ static void put_text(Buf *b, const char *s){ size_t l = strlen(s); b_u32(b, (uin
 typedef struct { uint32_t notes, bombs, walls; double njs, off; } Stat;
 typedef struct {
     char key[40], mode[16]; int diff; int active; Stat st; JV *beat, *light;
+    MbPalette pal;
 } DiffRec;
 
+static char skip_why[200];   /* why the first unusable level was left out */
+static void level_skipped(const char *label, const char *why){
+    if(!skip_why[0]) snprintf(skip_why, sizeof skip_why, "%s: %s", label, why);
+    mb_warn.levels_skipped++;
+}
 static const JV *jstr_of(const JV *o, const char *k){ const JV *v = o ? jget(o, k) : NULL; return v && v->t == J_STR ? v : NULL; }
 /* Info v4: reads the audio data and every chart, converts them to v3 and describes the result as an Info v2 so the common code can go on. */
 static int v4_prepare(Zip *Z, const JV *i4, MbSha1 *sh, JV **out, char *err, size_t es){
@@ -94,7 +111,7 @@ static int v4_prepare(Zip *Z, const JV *i4, MbSha1 *sh, JV **out, char *err, siz
     Blob ab = {0}, cb = {0}, lb = {0};
     const JV *song = jget(i4, "song"), *audio = jget(i4, "audio"), *diffs = jget(i4, "difficultyBeatmaps");
     if(!song || song->t != J_OBJ || !audio || audio->t != J_OBJ || !diffs || diffs->t != J_ARR || !diffs->n || diffs->n > 40) FAIL("This Info v4 file is incomplete.");
-    { const JV *c = jget(i4, "customData"); const JV *rq = c ? jget(c, "requirements") : NULL; if(rq && rq->t == J_ARR && rq->n) FAIL("This map needs mods. Mod-dependent maps cannot be installed."); }
+    { const JV *c = jget(i4, "customData"); const JV *rq = c ? jget(c, "requirements") : NULL; note_mods(rq); }
     const JV *af = jstr_of(audio, "audioDataFilename"); if(!af) FAIL("The map has no audio data file (needed for its tempo).");
     ab = zfile(Z, af->s); if(!ab.d) FAIL("The file %s is missing from the zip.", af->s);
     mb_sha1_add(sh, ab.d, ab.n);
@@ -106,6 +123,7 @@ static int v4_prepare(Zip *Z, const JV *i4, MbSha1 *sh, JV **out, char *err, siz
     jset(n, "_songAuthorName", jstr(jstr_of(song, "author") ? jstr_of(song, "author")->s : ""));
     { const JV *b = jget(audio, "bpm"); if(!b || !jis_num(b)) FAIL("The BPM is not valid."); jset(n, "_beatsPerMinute", jfloat(jnum(b))); }
     jset(n, "_songTimeOffset", jint(0));
+    { const JV *x = jget(i4, "colorSchemes"); if(x && x->t == J_ARR) jset(n, "_colorSchemes", jdup(x)); }
     { const JV *f = jstr_of(audio, "songFilename"); if(f) jset(n, "_songFilename", jstr(f->s)); }
     { const JV *f = jstr_of(i4, "coverImageFilename"); if(f) jset(n, "_coverImageFilename", jstr(f->s)); }
     { const JV *a = jget(audio, "previewStartTime"), *b = jget(audio, "previewDuration"); if(a && jis_num(a)) jset(n, "_previewStartTime", jfloat(jnum(a))); if(b && jis_num(b)) jset(n, "_previewDuration", jfloat(jnum(b))); }
@@ -121,18 +139,21 @@ static int v4_prepare(Zip *Z, const JV *i4, MbSha1 *sh, JV **out, char *err, siz
         int mi = idx_of(VMODES, 5, ch->s), di = idx_of(VD, 5, dn->s);
         if(mi < 0 || di < 0){ Z->v4_skipped++; free(cb.d); free(lb.d); cb.d = lb.d = NULL; continue; }   /* lightshow-only and other special sets */
         if(Z->nv >= 25) FAIL("Too many difficulties.");
-        { const JV *cd = jget(d, "customData"); const JV *rq = cd ? jget(cd, "requirements") : NULL; if(rq && rq->t == J_ARR && rq->n) FAIL("%s needs mods; mod-dependent maps cannot be installed.", dn->s); }
-        char e2[160]; JV *chart = jparse((char *)cb.d, cb.n, e2, sizeof e2); if(!chart) FAIL("%s: map file is damaged (%s).", dn->s, e2);
+        { const JV *cd = jget(d, "customData"); const JV *rq = cd ? jget(cd, "requirements") : NULL; note_mods(rq); }
+        char e2[160]; JV *chart = jparse_chart((char *)cb.d, cb.n, e2, sizeof e2);
+        if(!chart){ level_skipped(dn->s, "the map file is damaged"); free(cb.d); free(lb.d); cb.d = lb.d = NULL; continue; }
         JV *light = lb.d ? jparse((char *)lb.d, lb.n, e2, sizeof e2) : NULL;
         JV *v3 = NULL; char me[200] = "";
         int r = mb_v4_to_v3(chart, light, events, &v3, me, sizeof me); jfree(chart); jfree(light);
-        if(r) FAIL("%s: %s", dn->s, me);
+        if(r){ level_skipped(dn->s, me); free(cb.d); free(lb.d); cb.d = lb.d = NULL; continue; }
         size_t tl; char *txt = jdump(v3, &tl); jfree(v3);
         snprintf(Z->vname[Z->nv], sizeof Z->vname[0], "v4-chart-%d.json", Z->nv); Z->vfile[Z->nv].d = (uint8_t *)txt; Z->vfile[Z->nv].n = tl; Z->nv++;
         free(cb.d); free(lb.d); cb.d = lb.d = NULL;
         JV *e = jobj(); jset(e, "_difficulty", jstr(dn->s)); jset(e, "_difficultyRank", jint(di * 2 + 1)); jset(e, "_beatmapFilename", jstr(Z->vname[Z->nv - 1]));
         { const JV *x = jget(d, "noteJumpMovementSpeed"); jset(e, "_noteJumpMovementSpeed", x && jis_num(x) ? jfloat(jnum(x)) : jint(0)); x = jget(d, "noteJumpStartBeatOffset"); jset(e, "_noteJumpStartBeatOffset", x && jis_num(x) ? jfloat(jnum(x)) : jint(0)); }
-        { const JV *x = jget(d, "environmentNameIdx"); if(x && x->t == J_INT) jset(e, "_environmentNameIdx", jint(x->i)); }
+        { const JV *x = jget(d, "environmentNameIdx"); if(x && x->t == J_INT) jset(e, "_environmentNameIdx", jint(x->i)); x = jget(d, "beatmapColorSchemeIdx"); if(x && x->t == J_INT) jset(e, "_beatmapColorSchemeIdx", jint(x->i)); }
+        { static const char *const nm[9] = {"_colorLeft","_colorRight","_envColorLeft","_envColorRight","_envColorWhite","_envColorLeftBoost","_envColorRightBoost","_envColorWhiteBoost","_obstacleColor"};
+          const JV *x = jget(d, "customData"); JV *cd = jobj(); for(int q = 0; q < 9; q++){ const JV *y = jget(x, nm[q] + 1); if(y) jset(cd, nm[q], jdup(y)); } if(cd->n) jset(e, "_customData", cd); else jfree(cd); }
         { const JV *ba = jget(d, "beatmapAuthors"), *mp = ba ? jget(ba, "mappers") : NULL;
           for(size_t q = 0; mp && mp->t == J_ARR && q < mp->n; q++) if(mp->v[q]->t == J_STR){ int dup = 0; for(size_t z = 0; z < mappers->n; z++) if(!strcmp(mappers->v[z]->s, mp->v[q]->s)) dup = 1; if(!dup) jpush(mappers, jstr(mp->v[q]->s)); } }
         JV *grp = NULL; for(size_t g = 0; g < sets->n; g++){ const JV *nm = jget(sets->v[g], "_beatmapCharacteristicName"); if(nm && !strcmp(nm->s, ch->s)) grp = sets->v[g]; }
@@ -147,13 +168,43 @@ done:
     *out = n; return 0;
 }
 
+/* One parsed chart (v2 or v3, freed here) -> the form the game loads. NULL with a reason in err; err empty = lights only, nothing to play. */
+/* Old maps counted on the game showing every note at least one beat ahead. Today's game allows a quarter beat, which can leave
+   a tenth of a second. Only those levels get more time: one beat, with 0.45 s as the most. The rest stays as the mapper made it. */
+static double jump_floor(double njs, double off, double bpm){
+    double beat = 60 / bpm, half = 4; while(njs * beat * half > 17.999) half /= 2;
+    double now = half + off < .25 ? .25 : half + off, want = beat < .45 ? 1 : .45 / beat;
+    if(now >= 1 || now * beat >= .4 || want <= now) return off;
+    mb_warn.jump_fixed = 1; return want - half;
+}
+static JV *level_convert(JV *raw, double bpm, double maxbeat, int rotations, int *boxes, char *err, size_t es){
+    const char *grid = "its notes are placed with Noodle or Mapping Extensions";
+    JV *norm = NULL, *mid = NULL; const JV *v3 = jget(raw, "version");
+    err[0] = 0;
+    if(jget(raw, "_notes") || (jget(raw, "_version") && !v3)){
+        if(mb_clean_v2(raw, rotations)){ snprintf(err, es, "%s", grid); jfree(raw); return NULL; }
+        mb_allow_rotations = rotations; int rc = mb_v2_to_v3(raw, bpm, &mid, err, es); mb_allow_rotations = 0; jfree(raw);
+        if(rc) return NULL;
+    } else if(v3 && v3->t == J_STR && !strncmp(v3->s, "3.", 2)) mid = raw;
+    else { jfree(raw); snprintf(err, es, "it uses a map format this app does not know"); return NULL; }
+    if(mb_clean_v3(mid)) snprintf(err, es, "%s", grid);
+    else if(!mb_v3_normalize(mid, bpm, &norm, err, es)){
+        static const char *ak[] = {"colorNotes","bombNotes","obstacles","sliders", NULL}; int any = 0;
+        for(int q = 0; ak[q]; q++){ const JV *x = jget(norm, ak[q]); if(x && x->n) any = 1; }
+        if(!any || mb_map_finish(norm, maxbeat, boxes, err, es)){ if(!any) err[0] = 0; jfree(norm); norm = NULL; }
+    }
+    jfree(mid);
+    return norm;
+}
+
+const char *mb_keep_id;
 int mb_convert_zip(const uint8_t *zip, size_t zlen, const uint8_t *tpl, size_t tlen, MbSong *out,
                    MbStep step, void *user, char *err, size_t es){
     int rc = 0; Zip Z = {0}; Blob infob = {0}; JV *info = NULL; DiffRec rec[26]; int nrec = 0;
     int16_t *pcm = NULL; long frames = 0; Blob oggb = {0}, coverb = {0}; Unity un; int un_ok = 0;
     uint8_t *bundle = NULL, *fsb = NULL, *png = NULL, *wavp = NULL; size_t bl = 0, fl = 0, pl = 0, wl = 0;
     JV *audio_json = NULL, *ident = NULL, *ninfo = NULL; MbMap *maps = NULL; int nmaps = 0;
-    char *title = NULL, *author = NULL; memset(out, 0, sizeof *out); memset(rec, 0, sizeof rec); memset(&mb_warn, 0, sizeof mb_warn);
+    char *title = NULL, *author = NULL; memset(out, 0, sizeof *out); memset(rec, 0, sizeof rec); memset(&mb_warn, 0, sizeof mb_warn); skip_why[0] = 0;
     MbSha1 sh1; JV *info4 = NULL; int is_v4 = 0;
     #define STEP(w, p) do { if(step) step(w, p, user); } while(0)
     STEP("Reading the zip file", 2);
@@ -178,14 +229,15 @@ int mb_convert_zip(const uint8_t *zip, size_t zlen, const uint8_t *tpl, size_t t
     double bpm = 0; { const JV *b = jget(info, "_beatsPerMinute"); if(!b || !jis_num(b) || !isfinite(jnum(b)) || jnum(b) < 1 || jnum(b) > 1000) FAIL("The BPM is not valid."); bpm = jnum(b); }
     double offset = 0; { const JV *o = jget(info, "_songTimeOffset"); if(o){ if(!jis_num(o) || !isfinite(jnum(o)) || fabs(jnum(o)) > 10) FAIL("The song time offset is not supported."); offset = jnum(o); } }
     { const JV *cd = jget(info, "_customData"); const JV *rq = cd ? jget(cd, "_requirements") : NULL;
-      if(rq && rq->t == J_ARR && rq->n) FAIL("This map needs mods (%s). Mod-dependent maps cannot be installed.", rq->v[0]->t == J_STR ? rq->v[0]->s : "requirements"); }
+      note_mods(rq); }
     /* ---- audio ---- */
     STEP("Reading the music", 5);
     { const JV *f = jget(info, "_songFilename"); if(!f || f->t != J_STR) FAIL("The map has no song file.");
       oggb = zfile(&Z, f->s); if(!oggb.d) FAIL("The song file %s is missing from the zip.", f->s);
       if(oggb.n < 4 || memcmp(oggb.d, "OggS", 4)) FAIL("The music is not an Ogg file; only .ogg/.egg music is supported.");
       STEP("Decoding the music", 8);
-      frames = mb_decode_ogg(oggb.d, oggb.n, &pcm); if(frames < 0) FAIL("The music file cannot be decoded.");
+      frames = mb_decode_ogg(oggb.d, oggb.n, &pcm); if(frames == -2) FAIL("Not enough memory for this song. Close ModBeats, open it again and retry."); if(frames < 0) FAIL("The music file cannot be decoded.");
+      free(oggb.d); oggb.d = NULL;
       if(frames < 44100 || frames > 600L * 44100) FAIL("The song must be between 1 second and 10 minutes long."); }
     double duration = (double)frames / 44100.0, maxbeat = duration * bpm / 60;
     /* ---- peak limiter (same as the PC converter) ---- */
@@ -208,52 +260,35 @@ int mb_convert_zip(const uint8_t *zip, size_t zlen, const uint8_t *tpl, size_t t
         for(size_t di = 0; di < dl->n; di++){
             const JV *d = dl->v[di]; const JV *dn = jget(d, "_difficulty"), *fn = jget(d, "_beatmapFilename");
             if(!dn || dn->t != J_STR || !fn || fn->t != J_STR) continue;
-            int di_ = idx_of(DIFFS, 5, dn->s); if(di_ < 0) FAIL("Unknown difficulty %s.", dn->s);
-            Blob mb = zfile(&Z, fn->s); if(!mb.d) FAIL("The map file %s is missing from the zip.", fn->s);
+            int di_ = idx_of(DIFFS, 5, dn->s);
+            Blob mb = zfile(&Z, fn->s); if(!mb.d){ level_skipped(dn->s, "the map file is missing from the zip"); continue; }
             if(!is_v4) mb_sha1_add(&sh1, mb.d, mb.n);   /* BeatSaver hash covers every listed map file */
-            if(mi < 0){ skipped_modes++; free(mb.d); continue; }   /* lightshow-only and other special sets */
+            if(mi < 0 || di_ < 0){ skipped_modes++; free(mb.d); continue; }   /* lightshow-only and other special sets */
             if(nrec >= 25){ free(mb.d); FAIL("Too many difficulties."); }
             char label[64]; snprintf(label, sizeof label, "%s%s%s", mi ? MODES[mi] : "", mi ? "/" : "", DIFFS[di_]);
-            { const JV *cd = jget(d, "_customData"); const JV *rq = cd ? jget(cd, "_requirements") : NULL;
-              if(rq && rq->t == J_ARR && rq->n){ free(mb.d); FAIL("%s needs mods; mod-dependent maps cannot be installed.", label); } }
-            for(int q = 0; q < nrec; q++) if(!strcmp(rec[q].key, label)){ free(mb.d); FAIL("Duplicate difficulty %s.", label); }
-            char e2[160]; JV *raw = jparse((char *)mb.d, mb.n, e2, sizeof e2); free(mb.d);
-            if(!raw) FAIL("%s: map file is damaged (%s).", label, e2);
-            JV *norm = NULL; const JV *rv2 = jget(raw, "_version"), *rv3 = jget(raw, "version");
-            char me[200] = "";
-            if(rv2 && rv2->t == J_STR && !strncmp(rv2->s, "2.", 2)){
-                JV *mid = NULL;
-                mb_allow_rotations = mi == 3 || mi == 4;
-                int v2rc = mb_v2_to_v3(raw, bpm, &mid, me, sizeof me); mb_allow_rotations = 0;
-                if(v2rc){ jfree(raw); FAIL("%s: %s", label, me); }
-                if(mb_v3_normalize(mid, bpm, &norm, me, sizeof me)){ jfree(raw); jfree(mid); FAIL("%s: %s", label, me); }
-                jfree(mid);
-            } else if(rv3 && rv3->t == J_STR && !strncmp(rv3->s, "3.", 2)){
-                if(mb_v3_normalize(raw, bpm, &norm, me, sizeof me)){ jfree(raw); FAIL("%s: %s", label, me); }
-            } else { jfree(raw); FAIL("%s uses the newer v4 map format, which is not supported on the console yet.", label); }
-            jfree(raw);
-            const JV *any = NULL; static const char *ak[] = {"colorNotes","bombNotes","obstacles","sliders", NULL};
-            for(int q = 0; ak[q]; q++){ const JV *x = jget(norm, ak[q]); if(x && x->n) any = x; }
-            if(!any){ jfree(norm); skipped_chart++; continue; }              /* lighting-only chart */
-            int boxes = 0;
-            if(mb_map_finish(norm, maxbeat, &boxes, me, sizeof me)){ jfree(norm); FAIL("%s: %s", label, me); }
+            { const JV *cd = jget(d, "_customData"); note_mods(cd ? jget(cd, "_requirements") : NULL); }
+            { int twice = 0; for(int q = 0; q < nrec; q++) if(!strcmp(rec[q].key, label)) twice = 1; if(twice){ free(mb.d); level_skipped(label, "listed twice"); continue; } }
+            /* From here a problem costs only this level, not the song. */
+            char e2[160]; JV *raw = jparse_chart((char *)mb.d, mb.n, e2, sizeof e2); free(mb.d);
+            if(!raw){ level_skipped(label, "the map file is damaged"); continue; }
+            MbPalette pal; mb_palette_info(info, d, &pal); mb_chroma_notes(raw, &pal);
+            if(mb_chroma_lights(raw, bpm, &pal)) mb_warn.chroma = 1;
+            MbWarn before = mb_warn; char me[200] = ""; int boxes = 0;
+            JV *norm = level_convert(raw, bpm, maxbeat, mi == 3 || mi == 4, &boxes, me, sizeof me);
+            if(!norm){ before.levels_skipped = mb_warn.levels_skipped; mb_warn = before; if(!me[0]) skipped_chart++; else level_skipped(label, me); continue; }
             /* environment for this difficulty */
-            const char *denv = env; const JV *eidx = jget(d, "_environmentNameIdx");
-            if(eidx){
-                const JV *names = jget(info, "_environmentNames");
-                if(!(eidx->t == J_INT) || eidx->i < 0){ jfree(norm); FAIL("Invalid lighting environment index."); }
-                if(names && names->t == J_ARR && names->n){ if((size_t)eidx->i >= names->n || names->v[eidx->i]->t != J_STR){ jfree(norm); FAIL("Invalid lighting environment index."); } denv = names->v[eidx->i]->s; }
-                else if(eidx->i != 0){ jfree(norm); FAIL("Invalid lighting environment index."); }
-            }
+            const char *denv = env; const JV *eidx = jget(d, "_environmentNameIdx"), *names = jget(info, "_environmentNames");
+            if(eidx && eidx->t == J_INT && eidx->i >= 0 && names && names->t == J_ARR && (size_t)eidx->i < names->n && names->v[eidx->i]->t == J_STR) denv = names->v[eidx->i]->s;
             if(boxes && strcmp(denv, "WeaveEnvironment")){ mb_strip_boxes(norm); boxes = 0; }   /* advanced light effects only work in the Weave environment */
             if(denv[0] && mb_is_native_environment(denv)){ if(!active_env) { snprintf(envbuf, sizeof envbuf, "%s", denv); active_env = envbuf; } }
             if(active_env && strcmp(active_env, denv[0] ? denv : "") && denv[0] && mb_is_native_environment(denv)) mb_warn.env_mixed = 1;   /* the first environment is used for all difficulties */
             DiffRec *r = &rec[nrec++]; snprintf(r->key, sizeof r->key, "%s", label); snprintf(r->mode, sizeof r->mode, "%s", MODES[mi]); r->diff = di_;
-            r->beat = norm; r->light = mb_lightshow(norm);
+            r->pal = pal; r->beat = norm; r->light = mb_lightshow(norm);
             const JV *nj = jget(d, "_noteJumpMovementSpeed"); int bad = 0;
-            r->st.njs = mb_njs(label, nj && jis_num(nj) ? jnum(nj) : 0, me, sizeof me, &bad); if(bad) FAIL("%s: %s", label, me);
+            { double nv = nj && jis_num(nj) && isfinite(jnum(nj)) ? jnum(nj) : 0; if(nv > 100) nv = 100; else if(nv > 0 && nv < .1) nv = 0; r->st.njs = mb_njs(label, nv, me, sizeof me, &bad); }
             const JV *jo = jget(d, "_noteJumpStartBeatOffset"); r->st.off = jo && jis_num(jo) ? jnum(jo) : 0;
-            if(!isfinite(r->st.off) || fabs(r->st.off) > 10) FAIL("%s: jump offset out of range.", label);
+            if(!isfinite(r->st.off)) r->st.off = 0; else if(r->st.off > 10) r->st.off = 10; else if(r->st.off < -10) r->st.off = -10;
+            r->st.off = jump_floor(r->st.njs, r->st.off, bpm);
             r->st.notes = (uint32_t)jget(norm, "colorNotes")->n; { const JV *bs = jget(norm, "burstSliders"); for(size_t q = 0; bs && q < bs->n; q++) r->st.notes += (uint32_t)(jget(bs->v[q], "sc")->i - 1); } r->st.bombs = (uint32_t)jget(norm, "bombNotes")->n; r->st.walls = (uint32_t)jget(norm, "obstacles")->n;
             JV *nd = jobj(); jset(nd, "_difficulty", jstr(dn->s)); jset(nd, "_difficultyRank", jdup(jget(d, "_difficultyRank") ? jget(d, "_difficultyRank") : jint(0)));
             jset(nd, "_beatmapFilename", jstr(label)); jset(nd, "_noteJumpMovementSpeed", jfloat(r->st.njs)); jset(nd, "_noteJumpStartBeatOffset", jfloat(r->st.off)); jpush(ds, nd);
@@ -261,6 +296,7 @@ int mb_convert_zip(const uint8_t *zip, size_t zlen, const uint8_t *tpl, size_t t
         if(ds->n){ JV *ng = jobj(); jset(ng, "_beatmapCharacteristicName", jstr(mn->s)); jset(ng, "_difficultyBeatmaps", ds); jpush(nsets, ng); } else jfree(ds);
     }
     if(!nrec){
+        if(skip_why[0]) FAIL("No level of this song can be played. %s", skip_why);
         if(skipped_modes) FAIL("This map only has special charts (such as lightshow-only sets), which the console cannot play.");
         FAIL("This map has no playable difficulty.");
     }
@@ -277,7 +313,8 @@ int mb_convert_zip(const uint8_t *zip, size_t zlen, const uint8_t *tpl, size_t t
       jset(ident, "info", jdup(ninfo)); jset(ident, "maps", mp); jset(ident, "audio_sha256", jstr(hx)); }
     char level_id[48], source_sha[65];
     { size_t il; char *js = jdump(ident, &il); uint8_t h[32]; mb_sha256((uint8_t *)js, il, h); free(js); mb_hex(h, 32, source_sha);
-      snprintf(level_id, sizeof level_id, "bsd_additive_%.24s", source_sha); }
+      snprintf(level_id, sizeof level_id, "bsd_additive_%.24s", source_sha);
+      if(mb_keep_id && strlen(mb_keep_id) == 37) snprintf(level_id, sizeof level_id, "%s", mb_keep_id); }
     audio_json = jobj(); jset(audio_json, "version", jstr("4.0.0")); jset(audio_json, "songChecksum", jstr(source_sha));
     jset(audio_json, "songSampleCount", jint(frames)); jset(audio_json, "songFrequency", jint(44100));
     { JV *b = jarr(), *e = jobj(); jset(e, "si", jint(0)); jset(e, "ei", jint(frames)); jset(e, "sb", jfloat(0.0)); jset(e, "eb", jfloat((double)frames / 44100 * bpm / 60)); jpush(b, e); jset(audio_json, "bpmData", b); }
@@ -293,18 +330,17 @@ int mb_convert_zip(const uint8_t *zip, size_t zlen, const uint8_t *tpl, size_t t
       snprintf(cab, sizeof cab, "CAB-%.32s", hx);
       maps = calloc(nrec, sizeof *maps); nmaps = nrec;
       for(int i = 0; i < nrec; i++){ snprintf(maps[i].key, sizeof maps[i].key, "%s", rec[i].key); snprintf(maps[i].mode, sizeof maps[i].mode, "%s", rec[i].mode); maps[i].diff = rec[i].diff; maps[i].beatmap = rec[i].beat; maps[i].lightshow = rec[i].light; }
-      char e2[160]; bundle = mb_build_bundle(&un, level_id, cab, fsb, fl, frames, audio_json, maps, nmaps, &bl, e2, sizeof e2);
-      if(!bundle) FAIL("%s", e2); }
+      char e2[160] = ""; bundle = mb_build_bundle(&un, level_id, cab, fsb, fl, frames, audio_json, maps, nmaps, &bl, e2, sizeof e2);
+      if(!bundle) FAIL("%s", e2[0] ? e2 : "Not enough memory for this song."); }
     /* ---- menu media ---- */
     STEP("Making the cover and preview", 85);
-    { const JV *cf = jget(info, "_coverImageFilename"); if(!cf || cf->t != J_STR) FAIL("The map has no cover image.");
-      coverb = zfile(&Z, cf->s); if(!coverb.d) FAIL("The cover image %s is missing from the zip.", cf->s);
-      png = mb_cover_png(coverb.d, coverb.n, 512, &pl); if(!png) FAIL("The cover image cannot be read (PNG or JPEG only)."); }
+    { const JV *cf = jget(info, "_coverImageFilename"); if(cf && cf->t != J_STR) cf = NULL;
+      if(cf) coverb = zfile(&Z, cf->s);
+      png = mb_cover_png(coverb.d, coverb.n, 512, &pl); if(!png) FAIL("Out of memory."); }   /* a plain cover when there is none */
     double pstart = 0, pdur = duration < 10 ? duration : 10;
     { const JV *a = jget(info, "_previewStartTime"), *b = jget(info, "_previewDuration");
-      if(a){ if(!jis_num(a) || !isfinite(jnum(a))) FAIL("Invalid preview start."); pstart = jnum(a); }
-      if(b){ if(!jis_num(b) || !isfinite(jnum(b))) FAIL("Invalid preview length."); pdur = jnum(b); }
-      if(pstart < 0 || pdur <= 0) FAIL("The preview times are not valid."); }
+      if(a && jis_num(a) && isfinite(jnum(a)) && jnum(a) >= 0) pstart = jnum(a);
+      if(b && jis_num(b) && isfinite(jnum(b)) && jnum(b) > 0) pdur = jnum(b); }
     { double d = pdur < 1 ? 1 : pdur; if(d > 30) d = 30; if(d > duration) d = duration; pdur = d;
       if(pstart + 1 > duration){ pstart = duration - pdur; if(pstart < 0) pstart = 0; }
       if(pdur > duration - pstart) pdur = duration - pstart; }
@@ -322,7 +358,9 @@ int mb_convert_zip(const uint8_t *zip, size_t zlen, const uint8_t *tpl, size_t t
         else { modes[mi].used = 1; modes[mi].mask |= 1 << rec[i].diff; modes[mi].st[rec[i].diff] = rec[i].st; }
     }
     int v4 = modes[1].used || modes[2].used || modes[3].used || modes[4].used;
-    int has_env = active_env != NULL; int v3 = v4 || offset != 0; int v2 = v3 || has_env;
+    MbPalette pals[5]; memset(pals, 0, sizeof pals); int colors = 0;   /* one set per difficulty; the standard levels come first */
+    for(int i = 0; i < nrec; i++) if(rec[i].pal.mask && !pals[rec[i].diff].mask){ pals[rec[i].diff] = rec[i].pal; colors = 1; }
+    int has_env = active_env != NULL; int v3 = v4 || offset != 0 || colors; int v2 = v3 || has_env;
     Buf lib = {0}; put_u32(&lib, 1);
     put_text(&lib, level_id); put_text(&lib, title); put_text(&lib, author); put_text(&lib, bhex);
     put_u32(&lib, (uint32_t)bl); b_u64(&lib, mb_fnv(bundle, bl));
@@ -330,7 +368,7 @@ int mb_convert_zip(const uint8_t *zip, size_t zlen, const uint8_t *tpl, size_t t
     for(int i = 0; i < 5; i++){ put_u32(&lib, std[i].notes); put_u32(&lib, std[i].bombs); put_u32(&lib, std[i].walls); put_f32(&lib, std[i].njs); put_f32(&lib, std[i].off); }
     put_u32(&lib, (uint32_t)pl); b_u64(&lib, mb_fnv(png, pl)); put_u32(&lib, (uint32_t)wl); b_u64(&lib, mb_fnv(wavp, wl));
     if(v2) put_text(&lib, active_env ? active_env : "stock");
-    if(v3){ put_f32(&lib, -14); put_f32(&lib, offset); for(int i = 0; i < 5; i++) put_u32(&lib, 0); }
+    if(v3){ put_f32(&lib, -14); put_f32(&lib, offset); for(int i = 0; i < 5; i++){ put_u32(&lib, pals[i].mask); for(int q = 0; q < 9; q++) if(pals[i].mask & (1u << q)) for(int z = 0; z < 4; z++) put_f32(&lib, pals[i].c[q][z]); } }
     if(v4){
         uint32_t fl2 = (modes[1].used ? 1 : 0) | (modes[2].used ? 2 : 0) | (modes[3].used ? 4 : 0) | (modes[4].used ? 8 : 0); put_u32(&lib, fl2);
         for(int m = 1; m <= 4; m++) if(modes[m].used){ put_u32(&lib, (uint32_t)modes[m].mask); for(int i = 0; i < 5; i++){ Stat *s = &modes[m].st[i]; put_u32(&lib, s->notes); put_u32(&lib, s->bombs); put_u32(&lib, s->walls); put_f32(&lib, s->njs); put_f32(&lib, s->off); } }
@@ -349,9 +387,17 @@ int mb_convert_zip(const uint8_t *zip, size_t zlen, const uint8_t *tpl, size_t t
     ADD("%s-media/preview.wav", wavp, wl); wavp = NULL;
     ADD("%s-media/song-cover.png", png, pl); png = NULL;
     ADD("%s-score-source.bin", ss.p, ss.n); ss.p = NULL;
+    { char t[60]; int l = snprintf(t, sizeof t, "{\"converter\":%d,\"chroma\":%d}\n", MB_CONVERTER, mb_warn.chroma != 0); uint8_t *d = malloc((size_t)l); if(d){ memcpy(d, t, (size_t)l); ADD("%s-media/map-info.json", d, (size_t)l); } }
     ADD("%s.bundle", bundle, bl); bundle = NULL;
     { MbFile *f = &out->files[out->nfiles++]; snprintf(f->name, sizeof f->name, "library.bin"); f->data = libf.p; f->len = libf.n; libf.p = NULL; }
     { char *np = out->note; size_t nc = sizeof out->note; int k = 0;
+      if(mb_warn.chroma) k += snprintf(np + k, nc - k, "Chroma lights are shown with six colours. ");
+      if(mb_warn.chroma) mb_warn.mods &= ~MB_MOD_CHROMA;
+      if(mb_warn.mods) k += snprintf(np + k, nc - k, "Plays without its %s%s effects. ", mb_warn.mods & MB_MOD_NOODLE ? "Noodle" : mb_warn.mods & MB_MOD_MAPEXT ? "Mapping Extensions" : mb_warn.mods & MB_MOD_CHROMA ? "Chroma" : "mod",
+                                    (mb_warn.mods & MB_MOD_CHROMA) && (mb_warn.mods & (MB_MOD_NOODLE | MB_MOD_MAPEXT)) ? " and Chroma" : "");
+      if(mb_warn.levels_skipped) k += snprintf(np + k, nc - k, "%d level%s left out. ", mb_warn.levels_skipped, mb_warn.levels_skipped == 1 ? "" : "s");
+      if(mb_warn.njs_fixed) k += snprintf(np + k, nc - k, "Notes keep one speed. ");
+      if(mb_warn.jump_fixed) k += snprintf(np + k, nc - k, "Notes appear a bit earlier. ");
       if(mb_warn.walls_fixed) k += snprintf(np + k, nc - k, "%d wall%s reshaped. ", mb_warn.walls_fixed, mb_warn.walls_fixed == 1 ? "" : "s");
       if(mb_warn.walls_dropped) k += snprintf(np + k, nc - k, "%d wall%s left out. ", mb_warn.walls_dropped, mb_warn.walls_dropped == 1 ? "" : "s");
       if(mb_warn.notes_dropped) k += snprintf(np + k, nc - k, "%d note%s after the song end left out. ", mb_warn.notes_dropped, mb_warn.notes_dropped == 1 ? "" : "s");
@@ -363,7 +409,7 @@ int mb_convert_zip(const uint8_t *zip, size_t zlen, const uint8_t *tpl, size_t t
 done:
     if(rc) mb_song_free(out);
     for(int i = 0; i < Z.nv; i++) free(Z.vfile[i].d);
-    jfree(info4); free(Z.z); free(infob.d); jfree(info); free(oggb.d); free(coverb.d); free(pcm); free(fsb); free(bundle); free(png); free(wavp);
+    jfree(info4); free(Z.z); free(infob.d); jfree(info); free(oggb.d); free(coverb.d); mb_pcm_free(pcm); free(bundle); free(png); free(wavp);
     for(int i = 0; i < nrec; i++){ jfree(rec[i].beat); jfree(rec[i].light); }
     free(maps); jfree(audio_json); jfree(ident); jfree(ninfo); free(title); free(author);
     if(un_ok) unity_free(&un);

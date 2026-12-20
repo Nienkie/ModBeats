@@ -14,9 +14,11 @@ ModBeats is a small app for a PS4 with GoldHEN. You search the song library of [
 
 ## What you can do
 
-- Search BeatSaver and install songs
+- Search BeatSaver and install songs. Pick as many as you like, they go into a queue
+- See the coloured lights of Chroma maps, translated to what the PS4 game can show
 - Add BeatSaver `.zip` files from a USB drive
 - Look at the songs that are in the game: cover, artist, uploader, rating, BPM, levels
+- Update songs you installed with an older version, all at once
 - Remove songs again
 - Back up songs to USB and put them on another PS4
 - Get new versions of ModBeats automatically
@@ -41,22 +43,23 @@ The start screen has three choices. Move with the D-pad and press X.
 
 | Choice | What it does |
 | --- | --- |
-| Browse BeatSaver | X install, Square search, Triangle sort, Left/Right page, L2 add by key or link |
-| From your USB drive | X add the selected song, Square remove |
-| In Beat Saber | X back up the song, L2 back up everything, Square remove |
+| Browse BeatSaver | X install (or add to the queue), Square search, Triangle sort, Left/Right page, L2 add by key or link |
+| From your USB drive | X import the selected song, Square import all |
+| In Beat Saber | X back up the song, L2 back up everything, R2 update old songs, Square remove |
 
 USB songs go in the `songs` folder inside the `modbeats` folder on your drive. To move songs to another PS4, back them up first, then open *From your USB drive* on the other console.
 
 ## Good to know
 
 - Maximum 64 custom songs.
-- Songs that need Noodle Extensions, Mapping Extensions or Chroma do not work. They are marked in the list.
-- Songs that change the note jump speed halfway do not work.
+- **Chroma:** the light colours are translated to six colours per level, the most the game can show. Single lamps do not get their own colour. A green **CHROMA** label means the song has them. Yellow means the song was installed with an older version: press R2 to update it.
+- **Noodle Extensions and Mapping Extensions:** most of these songs can be played, but without the special effects (such as moving walls). They are marked **SIMPLIFIED** in the list. A level that cannot be played without the mod is left out.
+- Songs that change the note jump speed halfway keep one speed.
 - Made and tested for firmware 12.00. Other setups may work, but nobody promises that.
 
 ## Updates and privacy
 
-When the PS4 is online, ModBeats checks this page at startup for a newer release and downloads the `.pkg` to `/data/pkg`. You install it yourself with the GoldHEN Package Installer.
+When the PS4 is online, ModBeats checks this page at startup for a newer release and downloads the `.pkg` to `/data/pkg`. You install it yourself with the GoldHEN Package Installer. Open ModBeats once after an update: it also updates the mod inside Beat Saber.
 
 To count how often the app is opened, it also downloads one tiny empty file (`stats/open.txt`). GitHub counts that as a download. Nothing about you or your console is sent. Create an empty file called `no-stats.txt` in the `modbeats` folder on your USB drive to turn it off.
 

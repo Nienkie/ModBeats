@@ -4,15 +4,14 @@
 #include <stdlib.h>
 #include <string.h>
 
-uint8_t *mb_fsb5_pcm16(const int16_t *pcm, long frames, size_t *outlen){
-    size_t data = (size_t)frames * 4; uint8_t *o = calloc(125 + data, 1);
+uint8_t *mb_fsb5_pcm16(int16_t *pcm, long frames, size_t *outlen){
+    size_t data = (size_t)frames * 4; uint8_t *o = (uint8_t *)pcm - 125; memset(o, 0, 125);   /* little-endian samples are already in place */
     memcpy(o, "FSB5", 4);
     #define W32(off, v) do { uint32_t x = (v); o[off] = x; o[off + 1] = x >> 8; o[off + 2] = x >> 16; o[off + 3] = x >> 24; } while(0)
     W32(4, 1); W32(8, 1); W32(12, 65); W32(16, 0); W32(20, (uint32_t)data); W32(24, 2); W32(28, 1); W32(32, 0);
     uint64_t sd = 1 | (uint64_t)(8 & 0xF) << 1 | (uint64_t)(1 & 1) << 5 | (uint64_t)((uint64_t)frames & 0x3FFFFFFF) << 34;
     for(int i = 0; i < 8; i++) o[60 + i] = (uint8_t)(sd >> (8 * i));
     W32(68, 1 | (1 << 1) | (1u << 25)); o[72] = 2; W32(73, 0 | (4 << 1) | (2u << 25)); W32(77, 44100);
-    for(long i = 0; i < frames * 2; i++){ o[125 + 2 * i] = (uint8_t)pcm[i]; o[125 + 2 * i + 1] = (uint8_t)((uint16_t)pcm[i] >> 8); }
     *outlen = 125 + data; return o;
 }
 

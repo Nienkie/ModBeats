@@ -182,10 +182,8 @@ inline Result make_probe_level(const Api& a, void* source, Roots& roots,
         for(int j=0;j<4;++j) {void* f=field(a,bc,ref_names[j],offsets[j]);if(!f) return refuse(d,"probe-basic-field-layout");refs[j]=read_ref(a,old_basic,f);}
         if(explicit_environment)refs[0]=explicit_environment;
         if(p->spec.presentation && p->spec.presentation->palettes[difficulty].mask){
-            void* base=refs[1];
-            if(!base){Result result=environment_palette(a,roots,p->palette_apis,refs[0],&base,d);if(result!=Added)return result;}
-            void* palette=NULL;Result result=copy_authored_palette(a,roots,base,p->spec.presentation->palettes[difficulty],&palette,d);
-            if(result!=Added)return result;refs[1]=palette;
+            void* palette=optional_palette(a,roots,p->palette_apis,refs[0],refs[1],p->spec.presentation->palettes[difficulty],d);
+            if(palette)refs[1]=palette;
         }
         // EnvironmentName is a VALUE struct containing one string reference.
         // Its invoke argument is &refs[0]; ColorScheme/arrays are direct refs.

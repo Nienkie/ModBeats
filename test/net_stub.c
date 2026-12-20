@@ -5,6 +5,7 @@
 #include <ctype.h>
 #include "net.h"
 int mb_net_fast;
+void mb_net_background(void) {}
 int mb_net_get(const char *url, NetSink sink, void *user, NetProgress prog, void *puser, char *err, size_t es) {
     char name[600], path[900]; size_t n = 0;
     for (; url[n] && n < 590; n++) name[n] = isalnum((unsigned char)url[n]) ? url[n] : '_';

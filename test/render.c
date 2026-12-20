@@ -34,16 +34,20 @@ int main(int argc, char **argv) {
     for (int k = 0; k < 4; k++) for (int y = 0; y < COVER_SIZE; y++) for (int x = 0; x < COVER_SIZE; x++)
         cov[k][y * COVER_SIZE + x] = 0x80000000u | (unsigned)((x * (k + 1) * 40 / COVER_SIZE) & 255) << 16 | (unsigned)(255 - y * 200 / COVER_SIZE) << 8 | (unsigned)(60 + k * 50);
     covp[0] = cov[0]; covp[1] = cov[1]; covp[3] = cov[2]; covp[4] = cov[3];
+    static struct WebBadge badges[13] = {{"ADD 62%", 1}, {"", 0}, {"GET 18%", 1}, {"", 0}, {"QUEUED", 1}, {"SIMPLIFIED", 3}, {"FAILED", 4}};
     View web = {.state = SETUP_READY, .tab = TAB_WEB, .usb = 1, .selected = 1, .usb_count = 13, .game_count = 4, .web_count = 13, .songs = s, .count = 13, .status = "Page 1 of 4. Press {X} to install.",
-                .detail = "Uploader: Some Mapper\nArtist: Some Artist\nRating: 96%  (1204 up, 31 down)\nLength: 3:21   BPM: 158\nLevels: Hard, Expert, Expert+\nTags: dance, pop\nBeatSaver key: 2a4f1", .sort_label = "Rating", .covers = covp, .playing = 0};
-    View hubv = {.state = SETUP_READY, .usb = 1, .usb_count = 13, .game_count = 4, .songs = s, .hub = 1, .hub_sel = 1, .status = "Ready."};
+                .detail = "Uploader: Some Mapper\nArtist: Some Artist\nRating: 96%  (1204 up, 31 down)\nLength: 3:21   BPM: 158\nLevels: Hard, Expert, Expert+\nTags: dance, pop\nBeatSaver key: 2a4f1", .sort_label = "Rating", .covers = covp, .playing = 0,
+                .badges = badges, .queue = "Queue: 3 songs to go  -  Adding Neon Skyline 62%  -  Downloading Glass Horizon 18%"};
+    View hubv = {.state = SETUP_READY, .usb = 1, .usb_count = 13, .game_count = 4, .songs = s, .hub = 1, .hub_sel = 1, .status = "Ready.", .queue = "Queue: 2 songs to go  -  Adding Neon Skyline 62%"};
     View load = {.state = SETUP_READY, .tab = TAB_WEB, .usb = 1, .songs = s, .loading = 1, .status = "Ready."};
     View kbv = {.state = SETUP_READY, .tab = TAB_WEB, .usb = 1, .selected = 1, .count = 13, .songs = s, .covers = covp, .kb = 1, .kb_title = "Search BeatSaver", .kb_text = "imagine dragons", .kb_row = 1, .kb_col = 3};
     static uint32_t th[4][THUMB_SIZE * THUMB_SIZE]; static const uint32_t *thp[13];
     for (int k = 0; k < 4; k++) for (int y = 0; y < THUMB_SIZE; y++) for (int x = 0; x < THUMB_SIZE; x++)
         th[k][y * THUMB_SIZE + x] = 0x80000000u | (unsigned)((x * (k + 1) * 40 / THUMB_SIZE) & 255) << 16 | (unsigned)(255 - y * 200 / THUMB_SIZE) << 8 | (unsigned)(60 + k * 50);
     thp[0] = th[0]; thp[2] = th[1]; thp[3] = th[2];
-    View gamev = {.state = SETUP_READY, .tab = TAB_GAME, .usb = 1, .selected = 2, .usb_count = 13, .game_count = 4, .songs = s, .count = 4, .status = "Ready.", .art = art, .thumbs = thp, .playing = 1, .tick = 3,
+    static struct WebBadge gb[13] = {{"CHROMA", 5}, {"CHROMA", 2}, {"OLD", 1}, {"", 0}};
+    if (getenv("SITE")) { s[3].state = SONG_NEW; gb[0].kind = gb[2].kind = 2; badges[6].text[0] = 0; badges[6].kind = 0; snprintf(gb[2].text, 16, "CHROMA"); snprintf(gb[3].text, 16, "CHROMA"); gb[3].kind = 5; }
+    View gamev = {.state = SETUP_READY, .tab = TAB_GAME, .usb = 1, .selected = 2, .usb_count = 13, .game_count = 4, .songs = s, .count = 4, .status = "Ready.", .art = art, .thumbs = thp, .playing = 1, .tick = 3, .game_badges = gb, .old_songs = 3,
                   .detail = "Artist: Some Artist\nUploader: Some Mapper\nRating: 96%  (1204 up, 31 down)\nLength: 3:21   BPM: 158\nLevels: Easy, Normal, Hard, Expert, Expert+\nExpert+: 1234 notes, 56 bombs, NJS 18\nAlso: 90 Degree, 360 Degree\nTags: dance, pop\nBeatSaver key: 2a4f1"};
     ui_swap_confirm(getenv("SWAP") != NULL);
     int n = (int)(sizeof v / sizeof *v);

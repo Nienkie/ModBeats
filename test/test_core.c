@@ -25,6 +25,10 @@ int main(int argc, char **argv) {
         for (int i = 0; i < k; i++) { const Song *s = &songs[i]; printf("%s|%s|%s|%d|%d|%d|%d|%d|%d|%d\n", s->title, s->author, s->hash, s->bpm, s->seconds, s->mask, s->modes, s->notes[3], s->bombs[3], s->njs10[3]); }
     }
     else if (!strcmp(cmd, "backup")) printf("%d %s\n", mb_backup_song(&c, arg, msg, sizeof msg), msg);
+    else if (!strcmp(cmd, "clean")) { mb_clean_leftovers(&c); printf("0 clean\n"); }
+    else if (!strcmp(cmd, "renew")) printf("%d %s\n", mb_renew_zip(&c, arg, argc > 7 ? argv[7] : "", argc > 8 ? argv[8] : NULL, msg, sizeof msg), msg);   /* renew <level id> <zip> [hash] */
+    else if (!strcmp(cmd, "old")) { int k = mb_installed(&c, songs, 64); for (int i = 0; i < k; i++) printf("%d %s\n", songs[i].old, songs[i].file); }
+    else if (!strcmp(cmd, "chroma")) { int k = mb_installed(&c, songs, 64); for (int i = 0; i < k; i++) printf("%d\n", songs[i].chroma); }
     else if (!strcmp(cmd, "remove")) printf("%d %s\n", mb_remove(&c, arg, msg, sizeof msg), msg);
     else {
         int k = !strcmp(cmd, "scan") ? mb_scan_usb(&c, songs, MAX_SONG_FILES) : mb_installed(&c, songs, 64);

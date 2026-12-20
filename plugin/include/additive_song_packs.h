@@ -85,6 +85,7 @@ struct Roots {
         handles[count++] = h;
         return true;
     }
+    void release_to(size_t mark) { while (count > mark) api.gchandle_free(handles[--count]); }
 private:
     Roots(const Roots&);
     Roots& operator=(const Roots&);
